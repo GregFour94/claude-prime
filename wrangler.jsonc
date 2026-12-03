@@ -27,5 +27,10 @@
     // Bucket privé des soumissions (juridiction UE), lu et écrit uniquement par le Worker.
     { "binding": "DATA", "bucket_name": "formation-s4-donnees-identifiant", "jurisdiction": "eu" }
   ],
+  // Base de données D1, accessible dans le code du Worker sous le nom env.DB.
+  // database_id identifie la base dans le compte Cloudflare ; ce n'est pas un secret.
+  "d1_databases": [
+    { "binding": "DB", "database_name": "claude-prime-db", "database_id": "c8da593b-1368-4e5f-b1aa-72a9fc4c48c5" }
+  ],
   "observability": { "enabled": true }
 }
