@@ -3,12 +3,12 @@
 // Lecture publique :
 //   GET  /api/fiches                              toutes les fiches + leurs commentaires
 // Modifications (Cloudflare Access + vérification du jeton ici, voir acces.js) :
-//   GET  /api/admin/session                       qui est connecté, peut-il modifier ?
-//   GET  /api/admin/connexion                     passe par la connexion Access puis revient sur outils.html
-//   POST /api/admin/initialisation                crée les fiches manquantes (n'écrase jamais)
-//   PUT  /api/admin/fiches/:outilId               modifie une fiche (version attendue obligatoire)
-//   POST /api/admin/fiches/:outilId/commentaires  ajoute un commentaire
-//   POST /api/admin/soumissions                   enregistre un message dans le bucket privé DATA
+//   GET  /edition/session                       qui est connecté, peut-il modifier ?
+//   GET  /edition/connexion                     passe par la connexion Access puis revient sur outils.html
+//   POST /edition/initialisation                crée les fiches manquantes (n'écrase jamais)
+//   PUT  /edition/fiches/:outilId               modifie une fiche (version attendue obligatoire)
+//   POST /edition/fiches/:outilId/commentaires  ajoute un commentaire
+//   POST /edition/soumissions                   enregistre un message dans le bucket privé DATA
 //
 // Stockage R2 (liaison FICHES) :
 //   fiches/<outilId>.json                          une fiche JSON par outil
@@ -240,19 +240,19 @@ async function routeAdmin(request, env, chemin) {
   const acces = await verifierAcces(request, env);
   if (!acces.ok) return erreur(acces.status, acces.code, acces.message, acces.email ? { email: acces.email } : {});
 
-  if (chemin === '/api/admin/session' && request.method === 'GET') {
+  if (chemin === '/edition/session' && request.method === 'GET') {
     return json({ modificationsActives: true, autorise: true, email: acces.email });
   }
-  if (chemin === '/api/admin/connexion' && request.method === 'GET') {
+  if (chemin === '/edition/connexion' && request.method === 'GET') {
     return new Response(null, { status: 302, headers: { location: '/outils.html', 'cache-control': 'no-store' } });
   }
-  if (chemin === '/api/admin/initialisation' && request.method === 'POST') {
+  if (chemin === '/edition/initialisation' && request.method === 'POST') {
     return initialiser(env);
   }
-  if (chemin === '/api/admin/soumissions') {
+  if (chemin === '/edition/soumissions') {
     return request.method === 'POST' ? enregistrerSoumission(request, env, acces.email) : erreur(405, 'methode', 'Méthode non autorisée.');
   }
-  const m = chemin.match(/^\/api\/admin\/fiches\/([^/]+)(\/commentaires)?$/);
+  const m = chemin.match(/^\/edition\/fiches\/([^/]+)(\/commentaires)?$/);
   if (m) {
     const id = decodeURIComponent(m[1]);
     if (!ID_OUTIL.test(id)) return erreur(400, 'invalide', 'Identifiant d\'outil invalide.');
@@ -268,7 +268,7 @@ export default {
     const chemin = new URL(request.url).pathname;
     try {
       if (chemin === '/api/fiches') return await routeLecture(request, env);
-      if (chemin.startsWith('/api/admin/')) return await routeAdmin(request, env, chemin);
+      if (chemin.startsWith('/edition/')) return await routeAdmin(request, env, chemin);
       if (chemin.startsWith('/api/')) return erreur(404, 'introuvable', 'Route inconnue.');
       return env.ASSETS ? env.ASSETS.fetch(request) : new Response('Introuvable', { status: 404 });
     } catch (e) {

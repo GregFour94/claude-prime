@@ -98,7 +98,7 @@ describe('page outils.html dans le navigateur', { timeout: 60000 }, () => {
   it('non connecté : lien de connexion, boutons désactivés', async t => {
     const { page } = await ouvrir(t, { utilisateur: null });
     assert.match(await page.innerText('#statut'), /Connecte-toi pour modifier/);
-    assert.equal(await page.locator('#statut a').getAttribute('href'), '/api/admin/connexion');
+    assert.equal(await page.locator('#statut a').getAttribute('href'), '/edition/connexion');
     assert.equal(await page.locator('.card-actions button:enabled').count(), 0);
   });
 
@@ -236,7 +236,7 @@ describe('page outils.html dans le navigateur', { timeout: 60000 }, () => {
 
     // Même en contournant la page, le serveur refuse.
     const r = await page.evaluate(async id => {
-      const rep = await fetch(`/api/admin/fiches/${id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: 1, champs: { nom: 'x' }, types: { nom: 'texte' } }) });
+      const rep = await fetch(`/edition/fiches/${id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: 1, champs: { nom: 'x' }, types: { nom: 'texte' } }) });
       return rep.status;
     }, A.outilId);
     assert.equal(r, 400);

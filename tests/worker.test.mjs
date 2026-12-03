@@ -39,14 +39,14 @@ const ficheDe = (lecture, id) => lecture.donnees.fiches.find(f => f.outilId === 
 async function envInitialise() {
   const r2 = new R2Memoire();
   const env = envProtege(r2);
-  const r = await appel(env, 'POST', '/api/admin/initialisation', { jeton: await acces.jeton() });
+  const r = await appel(env, 'POST', '/edition/initialisation', { jeton: await acces.jeton() });
   assert.equal(r.status, 200);
   return { r2, env };
 }
 
 async function modifier(env, id, changements, { version, jeton } = {}) {
   const actuelle = ficheDe(await lire(env), id);
-  return appel(env, 'PUT', `/api/admin/fiches/${id}`, {
+  return appel(env, 'PUT', `/edition/fiches/${id}`, {
     jeton: jeton || await acces.jeton(),
     corps: { version: version ?? actuelle.version, champs: { ...actuelle.champs, ...changements }, types: actuelle.types }
   });
@@ -57,8 +57,7 @@ describe('protection non configurée : modifications désactivées', () => {
     'aucun réglage': { ACCESS_TEAM_DOMAIN: '', ACCESS_AUD: '', EDITEURS: '' },
     'ACCESS_TEAM_DOMAIN manquant': { ACCESS_TEAM_DOMAIN: '' },
     'ACCESS_TEAM_DOMAIN hors cloudflareaccess.com': { ACCESS_TEAM_DOMAIN: 'pirate.example.com' },
-    'ACCESS_AUD manquant': { ACCESS_AUD: '' },
-    'EDITEURS vide': { EDITEURS: ' , ' }
+    'ACCESS_AUD manquant': { ACCESS_AUD: '' }
   };
   for (const [titre, extra] of Object.entries(manques)) {
     it(titre, async () => {
@@ -66,10 +65,10 @@ describe('protection non configurée : modifications désactivées', () => {
       const env = envProtege(r2, extra);
       const jeton = await acces.jeton();
       for (const [m, chemin, corps] of [
-        ['GET', '/api/admin/session'],
-        ['POST', '/api/admin/initialisation', {}],
-        ['PUT', `/api/admin/fiches/${A.outilId}`, { version: 1, champs: {}, types: {} }],
-        ['POST', `/api/admin/fiches/${A.outilId}/commentaires`, { texte: 'test' }]
+        ['GET', '/edition/session'],
+        ['POST', '/edition/initialisation', {}],
+        ['PUT', `/edition/fiches/${A.outilId}`, { version: 1, champs: {}, types: {} }],
+        ['POST', `/edition/fiches/${A.outilId}/commentaires`, { texte: 'test' }]
       ]) {
         const r = await appel(env, m, chemin, { jeton, corps });
         assert.equal(r.status, 503, `${m} ${chemin}`);
@@ -81,6 +80,35 @@ describe('protection non configurée : modifications désactivées', () => {
   }
 });
 
+describe('EDITEURS facultatif : la règle Allow de l\'application Access décide', () => {
+  it('EDITEURS vide : tout jeton valide est accepté, l\'e-mail est noté', async () => {
+    const r2 = new R2Memoire();
+    const env = envProtege(r2, { EDITEURS: '' });
+    const s = await appel(env, 'GET', '/edition/session', { jeton: await acces.jeton({ email: AUTRE_PERSONNE }) });
+    assert.equal(s.status, 200);
+    assert.equal(s.donnees.email, AUTRE_PERSONNE);
+    assert.equal((await appel(env, 'POST', '/edition/initialisation', { jeton: await acces.jeton({ email: AUTRE_PERSONNE }) })).status, 200);
+    const c = await appel(env, 'POST', `/edition/fiches/${A.outilId}/commentaires`, { jeton: await acces.jeton({ email: AUTRE_PERSONNE }), corps: { texte: 'ok' } });
+    assert.equal(c.status, 201);
+    const stocke = r2.lireJson([...r2.objets.keys()].find(k => k.startsWith('commentaires/')));
+    assert.equal(stocke.auteur, AUTRE_PERSONNE);
+    assert.equal(c.donnees.commentaire.auteur, undefined, 'e-mail non affiché');
+  });
+
+  it('jeton valide mais sans e-mail (jeton de service) : refusé', async () => {
+    const env = envProtege(new R2Memoire(), { EDITEURS: '' });
+    const r = await appel(env, 'GET', '/edition/session', { jeton: await acces.jeton({ email: null }) });
+    assert.equal(r.status, 403);
+  });
+
+  it('mauvaise audience, jeton périmé, faux jeton : 401 même sans EDITEURS', async () => {
+    const env = envProtege(new R2Memoire(), { EDITEURS: '' });
+    for (const jeton of [await acces.jeton({ aud: 'autre' }), await acces.jeton({ exp: Math.floor(Date.now() / 1000) - 5 }), 'a.b.c', await acces.jeton({ cle: acces.pirate })]) {
+      assert.equal((await appel(env, 'GET', '/edition/session', { jeton })).status, 401);
+    }
+  });
+});
+
 describe('accès non autorisé', () => {
   let r2, env, ecrituresAvant;
   beforeEach(async () => {
@@ -88,9 +116,9 @@ describe('accès non autorisé', () => {
     ecrituresAvant = r2.ecritures;
   });
   const routes = () => [
-    ['PUT', `/api/admin/fiches/${A.outilId}`, { version: 1, champs: { ...ficheInitialeDe(A).champs, nom: 'Piraté' }, types: ficheInitialeDe(A).types }],
-    ['POST', `/api/admin/fiches/${A.outilId}/commentaires`, { texte: 'pirate' }],
-    ['POST', '/api/admin/initialisation', {}]
+    ['PUT', `/edition/fiches/${A.outilId}`, { version: 1, champs: { ...ficheInitialeDe(A).champs, nom: 'Piraté' }, types: ficheInitialeDe(A).types }],
+    ['POST', `/edition/fiches/${A.outilId}/commentaires`, { texte: 'pirate' }],
+    ['POST', '/edition/initialisation', {}]
   ];
   const cas = {
     'sans jeton': [async () => undefined, 401],
@@ -117,21 +145,21 @@ describe('accès non autorisé', () => {
   it('jeton « alg: none » refusé', async () => {
     const b = o => Buffer.from(JSON.stringify(o)).toString('base64url');
     const faux = b({ alg: 'none', kid: 'cle-test-1' }) + '.' + b({ aud: [AUD_TEST], email: EDITEUR, exp: 9999999999 }) + '.';
-    const r = await appel(env, 'POST', `/api/admin/fiches/${A.outilId}/commentaires`, { jeton: faux, corps: { texte: 'x' } });
+    const r = await appel(env, 'POST', `/edition/fiches/${A.outilId}/commentaires`, { jeton: faux, corps: { texte: 'x' } });
     assert.equal(r.status, 401);
     assert.equal(r2.ecritures, ecrituresAvant);
   });
   it('envoi depuis un autre site (Origin étrangère ou absente) → 403', async () => {
     const jeton = await acces.jeton();
     for (const origine of ['https://site-pirate.example', null]) {
-      const r = await appel(env, 'POST', `/api/admin/fiches/${A.outilId}/commentaires`, { jeton, corps: { texte: 'x' }, origine });
+      const r = await appel(env, 'POST', `/edition/fiches/${A.outilId}/commentaires`, { jeton, corps: { texte: 'x' }, origine });
       assert.equal(r.status, 403);
       assert.equal(r.donnees.code, 'origine_refusee');
     }
     assert.equal(r2.ecritures, ecrituresAvant);
   });
   it('session : éditeur autorisé reconnu', async () => {
-    const r = await appel(env, 'GET', '/api/admin/session', { jeton: await acces.jeton({ email: 'PROF@ecole.example' }) });
+    const r = await appel(env, 'GET', '/edition/session', { jeton: await acces.jeton({ email: 'PROF@ecole.example' }) });
     assert.equal(r.status, 200);
     assert.deepEqual(r.donnees, { modificationsActives: true, autorise: true, email: EDITEUR });
   });
@@ -164,7 +192,7 @@ describe('initialisation unique des fiches', () => {
       assert.equal(f.version, 1);
       assert.deepEqual(f.champs, ficheInitialeDe(o).champs);
     }
-    const encore = await appel(env, 'POST', '/api/admin/initialisation', { jeton: await acces.jeton() });
+    const encore = await appel(env, 'POST', '/edition/initialisation', { jeton: await acces.jeton() });
     assert.deepEqual(encore.donnees, { creees: 0, dejaPresentes: OUTILS_INITIAUX.length });
     assert.equal(r2.ecritures, OUTILS_INITIAUX.length);
     assert.equal((await lire(env)).donnees.manquantes, 0);
@@ -174,7 +202,7 @@ describe('initialisation unique des fiches', () => {
     const { r2, env } = await envInitialise();
     assert.equal((await modifier(env, A.outilId, { nom: 'Aider modifié' })).status, 200);
     const etag = r2.etag(cle(A.outilId));
-    await appel(env, 'POST', '/api/admin/initialisation', { jeton: await acces.jeton() });
+    await appel(env, 'POST', '/edition/initialisation', { jeton: await acces.jeton() });
     await lire(env);
     await lire(env);
     assert.equal(r2.etag(cle(A.outilId)), etag);
@@ -187,7 +215,7 @@ describe('initialisation unique des fiches', () => {
     const r2 = new R2Memoire();
     const env = envProtege(r2);
     r2.ecrireJson(cle(A.outilId), { outilId: A.outilId, version: 7, champs: { ...ficheInitialeDe(A).champs, nom: 'Déjà là' }, types: ficheInitialeDe(A).types });
-    const r = await appel(env, 'POST', '/api/admin/initialisation', { jeton: await acces.jeton() });
+    const r = await appel(env, 'POST', '/edition/initialisation', { jeton: await acces.jeton() });
     assert.deepEqual(r.donnees, { creees: OUTILS_INITIAUX.length - 1, dejaPresentes: 1 });
     assert.equal(r2.lireJson(cle(A.outilId)).champs.nom, 'Déjà là');
   });
@@ -272,7 +300,7 @@ describe('modifier chaque champ puis recharger', () => {
       const f = ficheDe(await lire(env), A.outilId);
       const { gratuit, ...champs } = f.champs;
       const { gratuit: t, ...types } = f.types;
-      const r = await appel(env, 'PUT', `/api/admin/fiches/${A.outilId}`, { jeton: await acces.jeton(), corps: { version: f.version, champs, types } });
+      const r = await appel(env, 'PUT', `/edition/fiches/${A.outilId}`, { jeton: await acces.jeton(), corps: { version: f.version, champs, types } });
       assert.equal(r.status, 400);
       assert.ok(r.donnees.erreurs.some(e => e.champ === 'gratuit'));
       assert.strictEqual(r2.lireJson(cle(A.outilId)).champs.gratuit, false);
@@ -281,7 +309,7 @@ describe('modifier chaque champ puis recharger', () => {
     it('changer le type d\'un champ existant est refusé', async () => {
       const { env } = await envAvecPerso();
       const f = ficheDe(await lire(env), A.outilId);
-      const r = await appel(env, 'PUT', `/api/admin/fiches/${A.outilId}`, {
+      const r = await appel(env, 'PUT', `/edition/fiches/${A.outilId}`, {
         jeton: await acces.jeton(),
         corps: { version: f.version, champs: { ...f.champs, gratuit: 'oui' }, types: { ...f.types, gratuit: 'texte' } }
       });
@@ -294,7 +322,7 @@ describe('commentaires', () => {
   it('commenter A sans toucher B', async () => {
     const { r2, env } = await envInitialise();
     const etagA = r2.etag(cle(A.outilId)), etagB = r2.etag(cle(B.outilId));
-    const r = await appel(env, 'POST', `/api/admin/fiches/${A.outilId}/commentaires`, { jeton: await acces.jeton(), corps: { texte: 'Très utile en terminal.' } });
+    const r = await appel(env, 'POST', `/edition/fiches/${A.outilId}/commentaires`, { jeton: await acces.jeton(), corps: { texte: 'Très utile en terminal.' } });
     assert.equal(r.status, 201);
     const l = await lire(env);
     assert.equal(l.donnees.commentaires[A.outilId].length, 1);
@@ -312,7 +340,7 @@ describe('commentaires', () => {
     const { env } = await envInitialise();
     const jeton = await acces.jeton();
     for (const texte of ['Premier', 'Second']) {
-      assert.equal((await appel(env, 'POST', `/api/admin/fiches/${A.outilId}/commentaires`, { jeton, corps: { texte } })).status, 201);
+      assert.equal((await appel(env, 'POST', `/edition/fiches/${A.outilId}/commentaires`, { jeton, corps: { texte } })).status, 201);
     }
     const avant = (await lire(env)).donnees.commentaires[A.outilId];
     assert.equal((await modifier(env, A.outilId, { url: 'https://nouvelle-adresse.example/', nom: 'Nouveau nom' })).status, 200);
@@ -325,7 +353,7 @@ describe('commentaires', () => {
   it('le texte est conservé tel quel (y compris du HTML), sans adresse e-mail publique', async () => {
     const { r2, env } = await envInitialise();
     const texte = '<img src=x onerror="alert(1)"> <b>gras</b>';
-    await appel(env, 'POST', `/api/admin/fiches/${A.outilId}/commentaires`, { jeton: await acces.jeton(), corps: { texte } });
+    await appel(env, 'POST', `/edition/fiches/${A.outilId}/commentaires`, { jeton: await acces.jeton(), corps: { texte } });
     await modifier(env, A.outilId, { nom: 'Aider 2' });
     const l = await lire(env);
     const c = l.donnees.commentaires[A.outilId][0];
@@ -338,7 +366,7 @@ describe('commentaires', () => {
 
   it('commentaire sur un outil sans fiche → 404', async () => {
     const { env } = await envInitialise();
-    const r = await appel(env, 'POST', '/api/admin/fiches/o-00000000/commentaires', { jeton: await acces.jeton(), corps: { texte: 'x' } });
+    const r = await appel(env, 'POST', '/edition/fiches/o-00000000/commentaires', { jeton: await acces.jeton(), corps: { texte: 'x' } });
     assert.equal(r.status, 404);
   });
 });
@@ -386,14 +414,14 @@ describe('envois invalides refusés sans rien écrire', () => {
     const { r2, env } = await envInitialise();
     const jeton = await acces.jeton();
     const n = r2.ecritures;
-    const chemin = `/api/admin/fiches/${A.outilId}`;
+    const chemin = `/edition/fiches/${A.outilId}`;
     assert.equal((await appel(env, 'PUT', chemin, { jeton, corps: '{pas du json' })).status, 400);
     assert.equal((await appel(env, 'PUT', chemin, { jeton, corps: '[]' })).status, 400);
     assert.equal((await appel(env, 'PUT', chemin, { jeton, corps: { champs: {}, types: {} } })).status, 400, 'version manquante');
     assert.equal((await appel(env, 'PUT', chemin, { jeton, corps: 'x', entetes: { 'content-type': 'text/plain' } })).status, 415);
     assert.equal((await appel(env, 'PUT', chemin, { jeton, corps: { version: 1, x: 'a'.repeat(40000) } })).status, 413);
-    assert.equal((await appel(env, 'PUT', '/api/admin/fiches/..%2Fsecret', { jeton, corps: { version: 1 } })).status, 400);
-    assert.equal((await appel(env, 'PUT', '/api/admin/fiches/o-00000000', { jeton, corps: { version: 1, ...ficheInitialeDe(A) } })).status, 404);
+    assert.equal((await appel(env, 'PUT', '/edition/fiches/..%2Fsecret', { jeton, corps: { version: 1 } })).status, 400);
+    assert.equal((await appel(env, 'PUT', '/edition/fiches/o-00000000', { jeton, corps: { version: 1, ...ficheInitialeDe(A) } })).status, 404);
     for (const texte of ['', '   ', 'c'.repeat(1001), 12]) {
       const r = await appel(env, 'POST', `${chemin}/commentaires`, { jeton, corps: { texte } });
       assert.equal(r.status, 400, JSON.stringify(texte).slice(0, 20));
@@ -423,7 +451,7 @@ describe('éditions concurrentes', () => {
     r2.avantPut = async () => {
       r2.ecrireJson(cle(A.outilId), { ...r2.lireJson(cle(A.outilId)), version: 2, champs: { ...f.champs, nom: 'Écrit pendant ce temps' } });
     };
-    const r = await appel(env, 'PUT', `/api/admin/fiches/${A.outilId}`, {
+    const r = await appel(env, 'PUT', `/edition/fiches/${A.outilId}`, {
       jeton: await acces.jeton(), corps: { version: 1, champs: { ...f.champs, nom: 'Mon nom' }, types: f.types }
     });
     assert.equal(r.status, 409);
@@ -439,7 +467,7 @@ describe('lecture publique et routes', () => {
     assert.equal(ok.entetes.get('access-control-allow-credentials'), null);
     const ko = await appel(env, 'GET', '/api/fiches', { entetes: { Origin: 'https://site-pirate.example' } });
     assert.equal(ko.entetes.get('access-control-allow-origin'), null);
-    const admin = await appel(env, 'GET', '/api/admin/session', { jeton: await acces.jeton(), entetes: { Origin: 'https://gregfour94.github.io' } });
+    const admin = await appel(env, 'GET', '/edition/session', { jeton: await acces.jeton(), entetes: { Origin: 'https://gregfour94.github.io' } });
     assert.equal(admin.entetes.get('access-control-allow-origin'), null, 'aucun CORS sur les routes de modification');
   });
 
@@ -448,8 +476,8 @@ describe('lecture publique et routes', () => {
     const jeton = await acces.jeton();
     assert.equal((await appel(env, 'GET', '/api/inconnu')).status, 404);
     assert.equal((await appel(env, 'POST', '/api/fiches', { corps: {} })).status, 405);
-    assert.equal((await appel(env, 'GET', `/api/admin/fiches/${A.outilId}`, { jeton })).status, 405);
-    assert.equal((await appel(env, 'GET', '/api/admin/inconnu', { jeton })).status, 404);
+    assert.equal((await appel(env, 'GET', `/edition/fiches/${A.outilId}`, { jeton })).status, 405);
+    assert.equal((await appel(env, 'GET', '/edition/inconnu', { jeton })).status, 404);
   });
 
   it('les clés publiques Access sont mises en cache', () => {
@@ -459,7 +487,7 @@ describe('lecture publique et routes', () => {
 });
 
 describe('soumissions dans le bucket privé DATA', () => {
-  const chemin = '/api/admin/soumissions';
+  const chemin = '/edition/soumissions';
   const contexte = () => {
     const fiches = new R2Memoire(), data = new R2Memoire();
     return { fiches, data, env: envProtege(fiches, { DATA: data }) };
@@ -498,7 +526,7 @@ describe('soumissions dans le bucket privé DATA', () => {
     assert.equal((await appel(env, 'POST', chemin, { jeton: await acces.jeton({ email: AUTRE_PERSONNE }), corps })).status, 403);
     assert.equal((await appel(env, 'POST', chemin, { jeton: await acces.jeton(), corps, origine: 'https://site-pirate.example' })).status, 403);
     assert.equal((await appel(env, 'GET', chemin, { jeton: await acces.jeton() })).status, 405);
-    assert.equal((await appel(envProtege(new R2Memoire(), { DATA: data, EDITEURS: '' }), 'POST', chemin, { jeton: await acces.jeton(), corps })).status, 503);
+    assert.equal((await appel(envProtege(new R2Memoire(), { DATA: data, ACCESS_AUD: '' }), 'POST', chemin, { jeton: await acces.jeton(), corps })).status, 503);
     assert.equal(data.ecritures, 0);
   });
 

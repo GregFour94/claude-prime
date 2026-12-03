@@ -1,17 +1,26 @@
 // Configuration du Worker « claude-prime-outils » (fiches outils + commentaires dans R2).
-// Aucun secret ici. Les réglages ACCESS_TEAM_DOMAIN, ACCESS_AUD, EDITEURS et ORIGINES_LECTURE
-// se saisissent dans le tableau de bord Cloudflare (Worker > Settings > Variables) ;
-// « keep_vars » empêche un déploiement de les effacer. Voir worker/README.md.
+// Aucun secret ici. ACCESS_TEAM_DOMAIN et ACCESS_AUD (Cloudflare Access) sont ci-dessous :
+// ce ne sont pas des secrets. Tant qu'ils sont vides, les modifications sont désactivées (503).
+// EDITEURS (facultatif) et ORIGINES_LECTURE se règlent dans le tableau de bord ;
+// « keep_vars » empêche un déploiement d'effacer ces deux-là. Voir worker/README.md.
 {
   "name": "claude-prime-outils",
   "main": "worker/src/index.js",
   "compatibility_date": "2025-09-01",
   "keep_vars": true,
+  "vars": {
+    // Domaine d'équipe Zero Trust complet, ex. « mon-equipe.cloudflareaccess.com » (sans https://).
+    "ACCESS_TEAM_DOMAIN": "",
+    // Application Audience (AUD) Tag de l'application Access qui protège /edition.
+    "ACCESS_AUD": ""
+  },
+  // Pas d'adresse de version publique : elle ne serait pas couverte par l'application Access.
+  "preview_urls": false,
   // Le Worker sert aussi les pages du site (index.html, outils.html…) : la page et l'API ont
   // ainsi la même origine, ce qui permet la connexion Cloudflare Access pour les modifications.
   "assets": {
     "directory": ".",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/edition/*"]
   },
   "r2_buckets": [
     { "binding": "FICHES", "bucket_name": "claude-prime-outils" },

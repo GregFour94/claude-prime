@@ -1,7 +1,7 @@
 // Petit serveur local pour les tests dans le navigateur (et pour essayer la page à la main).
 // - sert les fichiers du site (index.html, outils.html, outils.js…) ;
 // - transmet /api/* au vrai code du Worker, avec un R2 en mémoire ;
-// - imite Cloudflare Access : si `utilisateur` est défini, ajoute un jeton signé à chaque requête /api/admin/*.
+// - imite Cloudflare Access : si `utilisateur` est défini, ajoute un jeton signé à chaque requête /edition/*.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -19,13 +19,13 @@ export async function demarrerServeur({ env, jeton = null, utilisateur = null, s
   const serveur = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, `http://${req.headers.host}`);
-      if (url.pathname.startsWith('/api/') && !etat.sansApi) {
+      if ((url.pathname.startsWith('/api/') || url.pathname.startsWith('/edition/')) && !etat.sansApi) {
         etat.requetesApi.push(`${req.method} ${url.pathname}`);
         const corps = await new Promise(ok => { const m = []; req.on('data', c => m.push(c)); req.on('end', () => ok(Buffer.concat(m))); });
         const entetes = new Headers();
         for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') entetes.set(k, v);
         entetes.delete('cf-access-jwt-assertion'); // seul « Access » (ici le serveur de test) peut le poser
-        if (url.pathname.startsWith('/api/admin/') && etat.utilisateur && jeton) {
+        if (url.pathname.startsWith('/edition/') && etat.utilisateur && jeton) {
           entetes.set('Cf-Access-Jwt-Assertion', await jeton({ email: etat.utilisateur }));
         }
         const requete = new Request(url, {

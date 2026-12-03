@@ -179,7 +179,7 @@ function renderStatut() {
     const s = etat.session;
     const ligneSession = el('p', { textContent: s.autorise ? `Connecté : ${s.email}. Tu peux modifier les fiches et commenter.` : s.raison });
     if (!s.autorise && s.connexion) {
-      ligneSession.append(' ', el('a', { href: API + '/api/admin/connexion', textContent: 'Se connecter' }));
+      ligneSession.append(' ', el('a', { href: API + '/edition/connexion', textContent: 'Se connecter' }));
     }
     lignes.push(ligneSession);
 
@@ -237,7 +237,7 @@ async function chargerSession() {
     return;
   }
   try {
-    const { status, donnees, redirige } = await appelApi('GET', '/api/admin/session');
+    const { status, donnees, redirige } = await appelApi('GET', '/edition/session');
     if (status === 200 && donnees.autorise) etat.session = { autorise: true, email: donnees.email };
     else if (redirige || status === 401) etat.session = { autorise: false, raison: 'Connecte-toi pour modifier les fiches.', connexion: true };
     else if (status === 403) etat.session = { autorise: false, raison: `Connecté (${donnees.email || 'compte inconnu'}) mais non autorisé à modifier les fiches.`, connexion: false };
@@ -258,7 +258,7 @@ function messageRefus(status, donnees) {
 
 async function initialiser() {
   if (!confirm('Créer dans R2 les fiches manquantes à partir de la liste d\'origine ? Les fiches existantes ne seront pas touchées.')) return;
-  const { status, donnees } = await appelApi('POST', '/api/admin/initialisation', {});
+  const { status, donnees } = await appelApi('POST', '/edition/initialisation', {});
   etat.message = status === 200
     ? { ok: true, texte: `Initialisation : ${pluriel(donnees.creees, 'fiche')} créée${donnees.creees > 1 ? 's' : ''}, ${donnees.dejaPresentes} déjà présente${donnees.dejaPresentes > 1 ? 's' : ''} (non modifiée${donnees.dejaPresentes > 1 ? 's' : ''}).` }
     : { ok: false, texte: messageRefus(status, donnees) };
@@ -390,7 +390,7 @@ formFiche.addEventListener('submit', async e => {
   bouton.disabled = true;
   let reponse;
   try {
-    reponse = await appelApi('PUT', `/api/admin/fiches/${encodeURIComponent(fiche.outilId)}`, { version: fiche.version, ...donnees });
+    reponse = await appelApi('PUT', `/edition/fiches/${encodeURIComponent(fiche.outilId)}`, { version: fiche.version, ...donnees });
   } catch (err) {
     bouton.disabled = false;
     return afficherAlerte(alerteFiche, 'Serveur injoignable : la fiche n\'a pas été enregistrée.');
@@ -463,7 +463,7 @@ formComm.addEventListener('submit', async e => {
   bouton.disabled = true;
   let reponse;
   try {
-    reponse = await appelApi('POST', `/api/admin/fiches/${encodeURIComponent(commente)}/commentaires`, { texte });
+    reponse = await appelApi('POST', `/edition/fiches/${encodeURIComponent(commente)}/commentaires`, { texte });
   } catch (err) {
     bouton.disabled = false;
     return afficherAlerte(alerteComm, 'Serveur injoignable : le commentaire n\'a pas été enregistré.');
@@ -510,7 +510,7 @@ formMessage.addEventListener('submit', async e => {
   bouton.disabled = true;
   let reponse;
   try {
-    reponse = await appelApi('POST', '/api/admin/soumissions', { message });
+    reponse = await appelApi('POST', '/edition/soumissions', { message });
   } catch (err) {
     bouton.disabled = false;
     return afficherAlerte(etatMessage, 'Serveur injoignable : le message n\'a pas été enregistré.');

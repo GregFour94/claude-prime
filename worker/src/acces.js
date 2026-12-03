@@ -3,14 +3,15 @@
 // Cloudflare Access se place devant le Worker : il connecte la personne puis ajoute à chaque
 // requête l'en-tête Cf-Access-Jwt-Assertion, un jeton signé par Cloudflare.
 // Le Worker ne fait pas confiance à l'en-tête tel quel : il vérifie lui-même la signature
-// (clés publiques de l'équipe Access), l'émetteur, l'audience et l'expiration, puis
-// l'autorisation (adresse e-mail présente dans la variable EDITEURS).
+// (clés publiques de l'équipe Access), l'émetteur, l'audience et l'expiration.
+// Qui peut se connecter est décidé par la règle Allow de l'application Access.
 //
 // Réglages lus dans l'environnement du Worker (aucun n'est secret) :
-//   ACCESS_TEAM_DOMAIN  ex. « mon-equipe.cloudflareaccess.com »
-//   ACCESS_AUD          « Application Audience (AUD) Tag » de l'application Access
-//   EDITEURS            adresses autorisées à modifier, séparées par des virgules
-// Tant que l'un d'eux manque, les modifications sont désactivées.
+//   ACCESS_TEAM_DOMAIN  ex. « mon-equipe.cloudflareaccess.com » (wrangler.jsonc)
+//   ACCESS_AUD          « Application Audience (AUD) Tag » de l'application Access (wrangler.jsonc)
+//   EDITEURS            facultatif, réglé dans le tableau de bord : si renseigné, seules ces
+//                       adresses (séparées par des virgules) peuvent modifier, en plus de la règle Access
+// Tant que ACCESS_TEAM_DOMAIN ou ACCESS_AUD est vide, les modifications sont désactivées (503).
 
 const DUREE_CACHE_CLES = 10 * 60 * 1000;
 let cacheCles = { domaine: null, cles: null, expire: 0 };
@@ -30,7 +31,6 @@ export function protectionManquante(env) {
   if (!env.FICHES) return 'le bucket R2 (liaison FICHES) n\'est pas relié au Worker';
   if (!domaineEquipe(env)) return 'ACCESS_TEAM_DOMAIN n\'est pas configuré';
   if (!String(env.ACCESS_AUD || '').trim()) return 'ACCESS_AUD n\'est pas configuré';
-  if (!listeEditeurs(env).length) return 'EDITEURS n\'est pas configuré';
   return null;
 }
 
@@ -101,8 +101,10 @@ export async function verifierAcces(request, env) {
   if (typeof contenu.exp !== 'number' || contenu.exp <= maintenant) return refus(401, 'jeton_expire', 'Connexion expirée, reconnecte-toi.');
   if (typeof contenu.nbf === 'number' && contenu.nbf > maintenant + 60) return refus(401, 'jeton_invalide', 'Jeton pas encore valable.');
 
+  // L'e-mail est noté avec chaque modification : un jeton sans e-mail (jeton de service) est refusé.
   const email = typeof contenu.email === 'string' ? contenu.email.trim().toLowerCase() : '';
-  if (!email || !listeEditeurs(env).includes(email)) {
+  const editeurs = listeEditeurs(env);
+  if (!email || (editeurs.length && !editeurs.includes(email))) {
     return refus(403, 'non_autorise', 'Ce compte n\'est pas autorisé à modifier les fiches.', { email: email || null });
   }
   return { ok: true, email };

@@ -67,27 +67,29 @@ seulement par le Worker :
 | Méthode et chemin | Accès | Rôle |
 |---|---|---|
 | `GET /api/fiches` | public | Fiches, commentaires et nombre de fiches pas encore initialisées. |
-| `GET /api/admin/session` | Access | Indique si la personne connectée peut modifier. |
-| `GET /api/admin/connexion` | Access | Passe par la connexion Access puis revient sur la page. |
-| `POST /api/admin/initialisation` | Access | Crée **uniquement** les fiches absentes. |
-| `PUT /api/admin/fiches/:outilId` | Access | Modifie une fiche (`version` obligatoire). |
-| `POST /api/admin/fiches/:outilId/commentaires` | Access | Ajoute un commentaire (1000 caractères au maximum). |
-| `POST /api/admin/soumissions` | Access | Enregistre un message (`{ "message": "…" }`, 1000 caractères au maximum) dans le bucket privé `DATA`. Répond `{ "ok": true }` seulement si l'écriture a réussi. |
+| `GET /edition/session` | Access | Indique si la personne connectée peut modifier. |
+| `GET /edition/connexion` | Access | Passe par la connexion Access puis revient sur la page. |
+| `POST /edition/initialisation` | Access | Crée **uniquement** les fiches absentes. |
+| `PUT /edition/fiches/:outilId` | Access | Modifie une fiche (`version` obligatoire). |
+| `POST /edition/fiches/:outilId/commentaires` | Access | Ajoute un commentaire (1000 caractères au maximum). |
+| `POST /edition/soumissions` | Access | Enregistre un message (`{ "message": "…" }`, 1000 caractères au maximum) dans le bucket privé `DATA`. Répond `{ "ok": true }` seulement si l'écriture a réussi. |
 
-Pour chaque route `/api/admin/*`, le Worker vérifie :
+Pour chaque route `/edition/*`, le Worker vérifie :
 
-1. que la protection est configurée ;
-2. pour un envoi, que l'en-tête `Origin` est celui du Worker ;
-3. la signature du jeton `Cf-Access-Jwt-Assertion`, avec les clés publiques de l'équipe Access ;
-4. l'émetteur, l'audience (`ACCESS_AUD`) et l'expiration du jeton ;
-5. que l'adresse e-mail figure dans `EDITEURS`.
+1. que `ACCESS_TEAM_DOMAIN` et `ACCESS_AUD` sont renseignés, sinon 503 ;
+2. pour un envoi, que l'en-tête `Origin` est celui du Worker, sinon 403 ;
+3. la signature du jeton `Cf-Access-Jwt-Assertion` (WebCrypto, sans bibliothèque), avec les clés de
+   `https://<ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`, sinon 401 ;
+4. l'audience (`ACCESS_AUD`), l'émetteur (`https://<ACCESS_TEAM_DOMAIN>`) et l'expiration, sinon 401 ;
+5. que le jeton porte une adresse e-mail (notée avec chaque modification, jamais affichée) et, si
+   `EDITEURS` est renseigné, qu'elle y figure, sinon 403.
 
 Aucun mot de passe ni jeton n'est présent dans le JavaScript de la page.
 
 ## Initialisation (une seule fois)
 
-Après le premier déploiement et la configuration d'Access, ouvre `https://<ton-worker>/outils.html`,
-connecte-toi, puis clique sur **« Initialiser les 71 fiches manquantes »**.
+Après la configuration d'Access, ouvre `https://<ton-worker>/outils.html`, clique sur
+« Se connecter » (passage par `/edition/connexion`), puis clique sur **« Initialiser les 71 fiches manquantes »**.
 
 L'initialisation ne crée que les fiches absentes et ne remplace jamais une fiche existante.
 Le chargement de la page et les redéploiements ne l'exécutent jamais.
@@ -96,28 +98,33 @@ Le chargement de la page et les redéploiements ne l'exécutent jamais.
 
 ### Cloudflare
 
-1. **R2** : crée un bucket nommé `claude-prime-outils` (le nom doit correspondre à `wrangler.jsonc`).
-2. **Premier déploiement** : soit par le workflow GitHub (voir plus bas), soit depuis ton ordinateur
-   avec `npx wrangler@4.151.1 deploy`. Le Worker s'appelle `claude-prime-outils` ; note son adresse
+1. **R2** : les buckets sont créés au premier déploiement s'ils n'existent pas (noms dans `wrangler.jsonc`).
+2. **Premier déploiement** : workflow « Déployer le Worker de formation ». Adresse du Worker :
    `https://claude-prime-outils.<ton-sous-domaine>.workers.dev`.
-3. **Zero Trust** :
-   - crée ton équipe ; son domaine est de la forme `<équipe>.cloudflareaccess.com` ;
-   - ajoute une méthode de connexion. Le code à usage unique reçu par e-mail est le plus simple.
-4. **Application Access** devant le Worker, sur toute son adresse `workers.dev` :
-   - soit depuis le Worker, en activant Cloudflare Access sur son domaine `workers.dev` ;
-   - soit dans Zero Trust > Access > Applications > « Self-hosted », avec l'adresse du Worker.
+3. **Zero Trust** : tableau de bord Cloudflare > Zero Trust ; choisis un nom d'équipe et l'offre Free.
+   Le **domaine d'équipe** est `<nom-d-équipe>.cloudflareaccess.com`. Vérifie qu'une méthode de
+   connexion existe (le code à usage unique par e-mail, *One-time PIN*, est présent par défaut).
+4. **Application Access sur `/edition`** : Zero Trust > Access controls > Applications >
+   Create new application > Self-hosted and private > Add public hostname.
+   - Adresse : celle du Worker, chemin `edition` (couvre aussi `/edition/...`).
+   - Règle **Allow**, critère **Emails** : les adresses des éditeurs, une par une.
+   - Note l'**Application Audience (AUD) Tag** de l'application.
 
-   Ajoute une règle « Allow » limitée aux adresses des éditeurs, puis copie
-   l'**Application Audience (AUD) Tag** de l'application.
-5. **Variables du Worker** (Worker > Settings > Variables and Secrets, en texte simple) :
-   - `ACCESS_TEAM_DOMAIN` = `<équipe>.cloudflareaccess.com`
-   - `ACCESS_AUD` = l'AUD copié à l'étape 4
-   - `EDITEURS` = les adresses autorisées, séparées par des virgules
-   - `ORIGINES_LECTURE` (facultatif) = `https://gregfour94.github.io`, voir plus bas
+   Le reste du site (pages, `GET /api/fiches`) reste public.
+5. **Réglages dans `wrangler.jsonc`** (ce ne sont pas des secrets), puis redéploiement :
+   - `ACCESS_TEAM_DOMAIN` = `<nom-d-équipe>.cloudflareaccess.com`, sans `https://` ;
+   - `ACCESS_AUD` = l'AUD de l'étape 4.
 
-   `wrangler.jsonc` contient `"keep_vars": true` : un déploiement n'efface pas ces variables.
-6. **Adresses de prévisualisation** (*Preview URLs*) : désactive-les ou protège-les aussi par Access.
-   Les modifications y resteraient refusées sans jeton valide, mais la lecture y serait publique.
+   Tant qu'ils sont vides, les routes `/edition/...` répondent 503 (modifications désactivées).
+6. **Facultatif**, dans le tableau de bord (Worker > Settings > Variables and Secrets, texte simple) :
+   - `EDITEURS` : liste d'adresses autorisées, en plus de la règle Access (laissée hors du dépôt,
+     car ce sont des données personnelles) ;
+   - `ORIGINES_LECTURE` = `https://gregfour94.github.io`, voir plus bas.
+
+   `"keep_vars": true` empêche un déploiement d'effacer ces deux variables.
+
+Les adresses de version (*preview URLs*) sont désactivées dans `wrangler.jsonc` (`"preview_urls": false`) :
+elles ne seraient pas couvertes par l'application Access.
 
 ### GitHub (déploiement automatique, facultatif)
 
@@ -149,10 +156,9 @@ La copie publiée par GitHub Pages (`gregfour94.github.io/claude-prime/outils.ht
 utiliser la connexion Access, car elle n'est pas servie à la même adresse que le Worker. Elle affiche
 donc la liste d'origine en lecture seule. **Les modifications se font depuis l'adresse du Worker.**
 
-Pour que GitHub Pages affiche aussi les données enregistrées, il faut que `GET /api/fiches` soit
-lisible sans connexion. Cela demande un domaine personnel relié à Cloudflare : Access protège alors
-seulement `/api/admin/*`. Il reste à renseigner l'adresse du Worker dans
-`<meta name="outils-api">` de `outils.html` et `ORIGINES_LECTURE`.
+Comme Access ne protège que `/edition`, `GET /api/fiches` est lisible sans connexion. Pour que
+GitHub Pages affiche aussi les données enregistrées, il suffit de renseigner l'adresse du Worker
+dans `<meta name="outils-api">` de `outils.html` et dans `ORIGINES_LECTURE`.
 
 ## Tests
 
