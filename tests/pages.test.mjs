@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { demarrerServeur, PAGES } from './helpers/serveur.mjs';
 import { R2Memoire } from './helpers/r2-memoire.mjs';
+import { choixDejaFait } from './helpers/consentement.mjs';
 
 const LIENS_ATTENDUS = [
   ['Contact', 'aide.html#contact'],
@@ -16,7 +17,8 @@ const LIENS_ATTENDUS = [
   ['Site de Grégoire F.', 'index.html'],
   ['Cookies / Données personnelles', 'donnees-personnelles.html'],
   ['Mentions légales', 'mentions-legales.html'],
-  ['Crédits et propriété intellectuelle', 'credit.html']
+  ['Crédits et propriété intellectuelle', 'credit.html'],
+  ['Paramétrer vos choix', 'cookies.html#parametrer']
 ];
 const lire = nom => readFile(new URL('../' + nom, import.meta.url), 'utf8');
 const piedDe = html => {
@@ -37,10 +39,10 @@ describe('pied de page commun (fichiers)', () => {
     assert.equal(new Set(pieds).size, 1, 'pied de page identique sur toutes les pages');
   });
 
-  it('nav « Pied de page » avec les 8 liens demandés, dans l\'ordre, vers des pages existantes', async () => {
+  it('nav « Pied de page » avec les 9 liens demandés, dans l\'ordre, vers des pages existantes', async () => {
     const pied = piedDe(await lire('index.html'))[0];
     assert.match(pied, /<nav aria-label="Pied de page">/);
-    const liens = [...pied.matchAll(/<a href="([^"]+)">([^<]+)<\/a>/g)].map(m => [m[2], m[1]]);
+    const liens = [...pied.matchAll(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g)].map(m => [m[2], m[1]]);
     assert.deepEqual(liens, LIENS_ATTENDUS);
     for (const [, cible] of liens) {
       const [fichier, ancre] = cible.split('#');
@@ -58,7 +60,7 @@ describe('pied de page commun (fichiers)', () => {
     assert.match(await lire('accessibilite.html'), /<strong>non conforme<\/strong>/);
     for (const nom of ['aide.html', 'info-site.html', 'accessibilite.html', 'donnees-personnelles.html', 'mentions-legales.html']) {
       const html = await lire(nom);
-      assert.doesNotMatch(html, /<script/i, `${nom} : aucun script`);
+      assert.deepEqual(html.match(/<script[^>]*>/gi), ['<script src="consentement.js" defer>'], `${nom} : seul le script du panneau de choix`);
       assert.match(html, /<html lang="fr">/);
       assert.match(html, /<link rel="stylesheet" href="site.css">/);
     }
@@ -124,6 +126,7 @@ describe('pages dans le navigateur', { timeout: 60000 }, () => {
 
   it('lien d\'évitement en premier, visible au focus ; menu principal identique ; contenu principal identifié', async t => {
     const page = await navigateur.newPage();
+    await choixDejaFait(page);
     t.after(() => page.close());
     const menus = new Set();
     for (const nom of PAGES) {
@@ -148,6 +151,7 @@ describe('pages dans le navigateur', { timeout: 60000 }, () => {
   for (const theme of ['light', 'dark']) {
     it(`contrastes du texte ≥ 4,5:1 (3:1 en grande taille), mode ${theme === 'light' ? 'clair' : 'sombre'}`, async t => {
       const page = await navigateur.newPage({ colorScheme: theme });
+      await choixDejaFait(page);
       t.after(() => page.close());
       const defauts = [];
       for (const nom of PAGES) {
@@ -186,14 +190,15 @@ describe('pages dans le navigateur', { timeout: 60000 }, () => {
 
   it('les liens du pied de page mènent aux bonnes pages, sans défilement horizontal à 320 px', async t => {
     const page = await navigateur.newPage({ viewport: { width: 320, height: 800 } });
+    await choixDejaFait(page);
     t.after(() => page.close());
     for (const nom of PAGES) {
       await page.goto(`${serveur.adresse}/${nom}`);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${nom} : pas de défilement horizontal`);
       const nav = page.getByRole('navigation', { name: 'Pied de page' });
-      assert.equal(await nav.getByRole('link').count(), 8, nom);
+      assert.equal(await nav.getByRole('link').count(), 9, nom);
     }
-    for (const [texte, cible] of LIENS_ATTENDUS) {
+    for (const [texte, cible] of LIENS_ATTENDUS.filter(([, c]) => !c.includes('#parametrer'))) {
       await page.goto(`${serveur.adresse}/outils.html`);
       await page.getByRole('navigation', { name: 'Pied de page' }).getByRole('link', { name: texte, exact: true }).click();
       await page.waitForLoadState();

@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cookies et contenus externes – Claude Prime</title>
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="consentement.css">
+  <script src="consentement.js" defer></script>
+</head>
+<body class="page-info">
+  <a class="evitement" href="#contenu">Aller au contenu principal</a>
+  <nav class="menu" aria-label="Menu principal">
+    <ul>
+      <li><a href="index.html">Accueil</a></li>
+      <li><a href="outils.html">Boîte à outils</a></li>
+      <li><a href="plan-du-site.html">Plan du site</a></li>
+    </ul>
+  </nav>
+  <header class="container">
+    <h1>Cookies et contenus externes</h1>
+    <p>Ce que le site dépose dans votre navigateur ou charge depuis d'autres sites.</p>
+    <a class="back" href="index.html"><span aria-hidden="true">← </span>Retour à l'accueil</a>
+  </header>
+
+  <main class="container" id="contenu">
+
+    <section>
+      <h2>En bref</h2>
+      <p>Le site n'utilise ni mesure d'audience, ni publicité, ni cookie de suivi. Il garde seulement votre choix dans ce navigateur, et ne charge un contenu hébergé ailleurs (photo, vidéo) qu'avec votre accord.</p>
+    </section>
+
+    <section>
+      <h2>Ce que le site dépose ou charge</h2>
+
+      <h3>Votre choix : stockage local « consentement »</h3>
+      <dl>
+        <dt>Où</dt><dd>Dans ce navigateur (<code>localStorage</code>), pour toutes les pages du site.</dd>
+        <dt>Contenu</dt><dd>Version du panneau, date du choix, date limite et réponse pour chaque usage.</dd>
+        <dt>Finalité</dt><dd>Respecter votre choix sans vous le redemander à chaque page.</dd>
+        <dt>Durée</dt><dd>6 mois, puis le choix vous est redemandé.</dd>
+        <dt>Votre accord</dt><dd>Non demandé : ce stockage sert uniquement à appliquer votre choix.</dd>
+      </dl>
+
+      <h3>Contenus externes</h3>
+      <dl>
+        <dt>Quoi</dt><dd>La photo de l'atelier de la <a href="outils.html">boîte à outils</a>, servie par Cloudflare R2 (<code>pub-b9b2e197a08243b4b99b5aa60909464c.r2.dev</code>). Aucune vidéo pour l'instant.</dd>
+        <dt>Finalité</dt><dd>Illustrer la page.</dd>
+        <dt>Ce qui est transmis</dt><dd>Comme pour toute image, votre adresse IP est envoyée à ce site au moment du chargement.</dd>
+        <dt>Votre accord</dt><dd>Demandé : usage « Contenus externes ». Sans accord, rien n'est chargé ; un bouton « Afficher l'image » permet de l'afficher une fois.</dd>
+      </dl>
+
+      <h3>Connexion des éditeurs : cookie Cloudflare Access</h3>
+      <dl>
+        <dt>Où</dt><dd>Sur l'adresse du service de modification des fiches, uniquement pour les éditeurs qui se connectent.</dd>
+        <dt>Finalité</dt><dd>Authentifier l'éditeur.</dd>
+        <dt>Durée</dt><dd>Durée de session réglée dans Cloudflare Access.</dd>
+        <dt>Votre accord</dt><dd>Non demandé : nécessaire à la connexion demandée par l'éditeur.</dd>
+      </dl>
+    </section>
+
+    <section id="parametrer">
+      <h2>Paramétrer vos choix</h2>
+      <p>Vous pouvez changer d'avis à tout moment, ici ou avec le lien « Paramétrer vos choix » en bas de chaque page.</p>
+      <p><button type="button" class="consentement-bouton" data-ouvrir-consentement>Paramétrer vos choix</button></p>
+      <noscript><p>Le panneau nécessite JavaScript. Sans JavaScript, aucun contenu externe n'est chargé.</p></noscript>
+    </section>
+
+    <section>
+      <h2>Données personnelles</h2>
+      <p>Pour les autres données (éditeurs, commentaires, messages) et leur durée de conservation, voir la page <a href="donnees-personnelles.html">Cookies / Données personnelles</a>.</p>
+    </section>
+  </main>
+
+  <footer class="pied">
+    <div class="container">
+      <nav aria-label="Pied de page">
+        <ul>
+          <li><a href="aide.html#contact">Contact</a></li>
+          <li><a href="aide.html">Aide</a></li>
+          <li><a href="info-site.html">Info site</a></li>
+          <li><a href="accessibilite.html">Accessibilité : non conforme</a></li>
+          <li><a href="index.html">Site de Grégoire F.</a></li>
+          <li><a href="donnees-personnelles.html">Cookies / Données personnelles</a></li>
+          <li><a href="mentions-legales.html">Mentions légales</a></li>
+          <li><a href="credit.html">Crédits et propriété intellectuelle</a></li>
+          <li><a href="cookies.html#parametrer" data-ouvrir-consentement>Paramétrer vos choix</a></li>
+        </ul>
+      </nav>
+      <p>Claude Prime · Cours Vibe Coding &amp; IA</p>
+    </div>
+  </footer>
+</body>
+</html>

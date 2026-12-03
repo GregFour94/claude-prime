@@ -9,6 +9,7 @@ import { R2Memoire } from './helpers/r2-memoire.mjs';
 import { preparerAcces, envProtege, EDITEUR, AUTRE_PERSONNE } from './helpers/acces.mjs';
 import { OUTILS_INITIAUX } from '../outils-data.js';
 import { ficheInitiale } from '../outils-schema.js';
+import { choixDejaFait } from './helpers/consentement.mjs';
 
 const A = OUTILS_INITIAUX[0]; // Aider
 const B = OUTILS_INITIAUX[1]; // Claude Code
@@ -41,6 +42,7 @@ function r2Initialise({ persoA = false } = {}) {
 async function ouvrir(t, { r2 = r2Initialise(), env, utilisateur = EDITEUR, sansApi = false } = {}) {
   const serveur = await demarrerServeur({ env: env || envProtege(r2), jeton: acces.jeton, utilisateur, sansApi });
   const page = await navigateur.newPage();
+  await choixDejaFait(page);
   t.after(async () => { await page.close(); await serveur.fermer(); });
   page.setDefaultTimeout(10000);
   const erreurs = [];

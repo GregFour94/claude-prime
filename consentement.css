@@ -1,0 +1,55 @@
+/* Panneau « Paramétrer vos choix ». Couleurs reprises de site.css (contrastes ≥ 4,5:1). */
+dialog.consentement {
+  margin: auto;
+  width: min(560px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  padding: 22px;
+  border: 2px solid var(--text);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  line-height: 1.5;
+}
+dialog.consentement::backdrop { background: rgba(0, 0, 0, 0.55); }
+.consentement h2 { font-size: 1.25rem; margin-bottom: 10px; }
+.consentement a { color: var(--accent); }
+
+/* Les trois boutons du premier écran sont identiques : même taille, même couleur. */
+.consentement-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.consentement-actions .consentement-bouton { flex: 1 1 140px; }
+.consentement-bouton {
+  padding: 10px 14px;
+  border: 2px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.consentement-bouton:focus-visible, .consentement-interrupteur:focus-visible {
+  outline: 3px solid var(--text);
+  outline-offset: 2px;
+}
+
+.consentement-usages { list-style: none; display: grid; gap: 12px; }
+.consentement-usage {
+  display: flex; gap: 16px; align-items: center; justify-content: space-between;
+  padding: 12px; border: 1px solid var(--bord-champ); border-radius: 10px;
+}
+.consentement-usage-nom { font-weight: 600; }
+.consentement-usage p + p { color: var(--muted); font-size: 0.92rem; }
+
+/* Interrupteur : l'état est écrit (« Oui » / « Non »), pas seulement donné par la couleur. */
+.consentement-interrupteur {
+  flex: none; min-width: 72px; padding: 8px 12px;
+  border: 2px solid var(--bord-champ); border-radius: 999px;
+  background: var(--surface); color: var(--text);
+  font: inherit; font-weight: 600; cursor: pointer;
+}
+.consentement-interrupteur[aria-checked="true"] {
+  background: var(--accent); border-color: var(--accent); color: var(--on-accent);
+}
+
+/* Bouton qui remplace un contenu externe tant qu'il n'est pas accepté. */
+.consentement-afficher { margin: 12px 0; }

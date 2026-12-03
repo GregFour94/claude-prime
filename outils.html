@@ -7,6 +7,8 @@
   <!-- Adresse du Worker des fiches. Vide : même adresse que la page (page servie par le Worker). -->
   <meta name="outils-api" content="">
   <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="consentement.css">
+  <script src="consentement.js" defer></script>
   <style>
     a { color: var(--accent); }
     .container { max-width: 1040px; }
@@ -134,13 +136,16 @@
   <main class="container" id="contenu">
     <!-- ===== PHOTO-ATELIER : début ===== -->
     <!-- Photo de l'atelier, hébergée sur Cloudflare R2 (seule ressource chargée depuis un autre domaine). -->
-    <figure class="photo-atelier" id="photo-atelier">
+    <!-- Chargée seulement après accord pour l'usage « contenus-externes » (voir consentement.js). -->
+    <figure class="photo-atelier" id="photo-atelier" data-consentement="contenus-externes" data-type="image">
+      <template>
       <img
         src="https://pub-b9b2e197a08243b4b99b5aa60909464c.r2.dev/photo-atelier.jpg"
         alt="Présentation du projet pendant l’atelier"
         width="640"
         style="max-width: 100%; height: auto;"
       >
+      </template>
     </figure>
     <!-- ===== PHOTO-ATELIER : fin ===== -->
 
@@ -220,6 +225,7 @@
           <li><a href="donnees-personnelles.html">Cookies / Données personnelles</a></li>
           <li><a href="mentions-legales.html">Mentions légales</a></li>
           <li><a href="credit.html">Crédits et propriété intellectuelle</a></li>
+          <li><a href="cookies.html#parametrer" data-ouvrir-consentement>Paramétrer vos choix</a></li>
         </ul>
       </nav>
       <p>Claude Prime · Cours Vibe Coding &amp; IA</p>
