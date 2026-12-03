@@ -10,6 +10,11 @@
 //   POST /edition/fiches/:outilId/commentaires  ajoute un commentaire
 //   POST /edition/soumissions                   enregistre un message dans le bucket privé DATA
 //
+// Base D1 (liaison DB, schéma dans worker/schema.sql) :
+//   GET  /api/d1/fiches?categorie=…&page=…      fiches par 20, plus récentes d'abord (public)
+//   POST /edition/commentaires                  ajoute un commentaire (Access ; e-mail tiré du jeton)
+// Toutes les valeurs venant de la requête passent par prepare() + bind(), jamais dans le texte SQL.
+//
 // Stockage R2 (liaison FICHES) :
 //   fiches/<outilId>.json                          une fiche JSON par outil
 //   commentaires/<outilId>/<horodatage>-<id>.json  un objet par commentaire
@@ -107,12 +112,17 @@ async function lireCorpsJson(request) {
 
 // --- Routes ---
 
-async function routeLecture(request, env) {
+// En-têtes CORS des lectures publiques : seulement pour les origines déclarées dans ORIGINES_LECTURE.
+function corsLecture(request, env) {
   const origine = request.headers.get('Origin');
   const autorisees = String(env.ORIGINES_LECTURE || '').split(/[\s,]+/).filter(Boolean);
-  const cors = origine && autorisees.includes(origine)
+  return origine && autorisees.includes(origine)
     ? { 'access-control-allow-origin': origine, vary: 'Origin' }
     : { vary: 'Origin' };
+}
+
+async function routeLecture(request, env) {
+  const cors = corsLecture(request, env);
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: { ...cors, 'access-control-allow-methods': 'GET', 'access-control-max-age': '86400' } });
   }
@@ -222,6 +232,64 @@ async function enregistrerSoumission(request, env, email) {
   return json({ ok: true, soumissionId: soumission.soumissionId, creeLe: soumission.creeLe }, 201);
 }
 
+// --- Base D1 ---
+
+const PAR_PAGE = 20;
+const PAGE_MAX = 10000;
+
+// GET /api/d1/fiches : lecture publique, filtrée par catégorie (facultative) et paginée.
+async function routeLectureD1(request, env) {
+  const cors = corsLecture(request, env);
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: { ...cors, 'access-control-allow-methods': 'GET', 'access-control-max-age': '86400' } });
+  }
+  if (request.method !== 'GET') return erreur(405, 'methode', 'Méthode non autorisée.');
+  if (!env.DB) return erreur(503, 'base_absente', 'La base D1 (liaison DB) n\'est pas reliée au Worker.');
+
+  const params = new URL(request.url).searchParams;
+  const categorie = params.get('categorie');
+  const pageTexte = params.get('page') ?? '1';
+  const erreurs = [];
+  if (categorie !== null && !CATEGORIES_VALIDES.includes(categorie)) erreurs.push({ champ: 'categorie', message: `catégorie inconnue (valeurs : ${CATEGORIES_VALIDES.join(', ')})` });
+  if (!/^[1-9]\d{0,4}$/.test(pageTexte) || Number(pageTexte) > PAGE_MAX) erreurs.push({ champ: 'page', message: `entier de 1 à ${PAGE_MAX} attendu` });
+  if (erreurs.length) return erreur(400, 'invalide', 'Paramètres invalides.', { erreurs });
+
+  const page = Number(pageTexte);
+  const decalage = (page - 1) * PAR_PAGE;
+  // L'e-mail de l'auteur n'est jamais renvoyé. Le tri par id départage les dates égales (pagination stable).
+  const colonnes = 'SELECT id, slug, titre, description, categorie, version, updated_at FROM fiches';
+  const requete = categorie === null
+    ? env.DB.prepare(`${colonnes} ORDER BY updated_at DESC, id LIMIT ${PAR_PAGE} OFFSET ?1`).bind(decalage)
+    : env.DB.prepare(`${colonnes} WHERE categorie = ?1 ORDER BY updated_at DESC, id LIMIT ${PAR_PAGE} OFFSET ?2`).bind(categorie, decalage);
+  const { results } = await requete.all();
+  return json({ fiches: results, page, parPage: PAR_PAGE, categorie }, 200, cors);
+}
+
+// POST /edition/commentaires : { ficheId, texte } ; l'e-mail vient du jeton Access déjà vérifié.
+async function ajouterCommentaireD1(request, env, email) {
+  if (!env.DB) return erreur(503, 'base_absente', 'La base D1 (liaison DB) n\'est pas reliée au Worker.');
+  const { corps, erreur: e } = await lireCorpsJson(request);
+  if (e) return e;
+  const erreurs = [];
+  if (typeof corps.ficheId !== 'string' || !ID_OUTIL.test(corps.ficheId)) erreurs.push({ champ: 'ficheId', message: 'identifiant de fiche obligatoire' });
+  const message = validerCommentaire(corps.texte);
+  if (message) erreurs.push({ champ: 'texte', message });
+  if (erreurs.length) return erreur(400, 'invalide', 'Commentaire invalide.', { erreurs });
+
+  try {
+    const commentaire = await env.DB.prepare(
+      'INSERT INTO commentaires (fiche_id, auteur_email, texte) VALUES (?1, ?2, ?3) RETURNING id, fiche_id, texte, created_at'
+    ).bind(corps.ficheId, email, corps.texte).first();
+    return json({ commentaire: { id: commentaire.id, ficheId: commentaire.fiche_id, texte: commentaire.texte, creeLe: commentaire.created_at } }, 201);
+  } catch (err) {
+    // La clé étrangère refuse un commentaire vers une fiche inexistante.
+    if (/FOREIGN KEY constraint failed/i.test(String(err && err.message))) {
+      return erreur(404, 'fiche_absente', 'Cette fiche n\'existe pas dans la base D1.');
+    }
+    throw err;
+  }
+}
+
 async function routeAdmin(request, env, chemin) {
   const manque = protectionManquante(env);
   if (manque) {
@@ -249,6 +317,9 @@ async function routeAdmin(request, env, chemin) {
   if (chemin === '/edition/initialisation' && request.method === 'POST') {
     return initialiser(env);
   }
+  if (chemin === '/edition/commentaires') {
+    return request.method === 'POST' ? ajouterCommentaireD1(request, env, acces.email) : erreur(405, 'methode', 'Méthode non autorisée.');
+  }
   if (chemin === '/edition/soumissions') {
     return request.method === 'POST' ? enregistrerSoumission(request, env, acces.email) : erreur(405, 'methode', 'Méthode non autorisée.');
   }
@@ -268,6 +339,7 @@ export default {
     const chemin = new URL(request.url).pathname;
     try {
       if (chemin === '/api/fiches') return await routeLecture(request, env);
+      if (chemin === '/api/d1/fiches') return await routeLectureD1(request, env);
       if (chemin.startsWith('/edition/')) return await routeAdmin(request, env, chemin);
       if (chemin.startsWith('/api/')) return erreur(404, 'introuvable', 'Route inconnue.');
       return env.ASSETS ? env.ASSETS.fetch(request) : new Response('Introuvable', { status: 404 });

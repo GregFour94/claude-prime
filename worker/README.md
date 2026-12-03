@@ -73,6 +73,11 @@ seulement par le Worker :
 | `PUT /edition/fiches/:outilId` | Access | Modifie une fiche (`version` obligatoire). |
 | `POST /edition/fiches/:outilId/commentaires` | Access | Ajoute un commentaire (1000 caractères au maximum). |
 | `POST /edition/soumissions` | Access | Enregistre un message (`{ "message": "…" }`, 1000 caractères au maximum) dans le bucket privé `DATA`. Répond `{ "ok": true }` seulement si l'écriture a réussi. |
+| `GET /api/d1/fiches?categorie=…&page=…` | public | Base D1 : fiches par 20 (`LIMIT 20 OFFSET`), plus récentes d'abord (`updated_at DESC`), catégorie facultative. 400 si un paramètre est invalide. |
+| `POST /edition/commentaires` | Access | Base D1 : ajoute `{ "ficheId": "…", "texte": "…" }` dans `commentaires` ; l'e-mail de l'auteur vient du jeton Access (201, 400, 404 si la fiche n'existe pas). |
+
+Les requêtes D1 passent toutes par `prepare()` et `bind()` : aucune valeur de la requête n'est
+recopiée dans le texte SQL (schéma : `worker/schema.sql`).
 
 Pour chaque route `/edition/*`, le Worker vérifie :
 
