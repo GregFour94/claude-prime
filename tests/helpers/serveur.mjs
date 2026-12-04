@@ -1,6 +1,6 @@
 // Petit serveur local pour les tests dans le navigateur (et pour essayer la page à la main).
 // - sert les fichiers du site (index.html, outils.html, outils.js…) ;
-// - transmet /api/* au vrai code du Worker, avec un R2 en mémoire ;
+// - transmet /api/* et /edition/* au vrai code du Worker, avec une base D1 en mémoire ;
 // - imite Cloudflare Access : si `utilisateur` est défini, ajoute un jeton signé à chaque requête /edition/*.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -51,11 +51,11 @@ export async function demarrerServeur({ env, jeton = null, utilisateur = null, s
   return { adresse, etat, fermer: () => new Promise(ok => serveur.close(ok)) };
 }
 
-// Lancement manuel : node tests/helpers/serveur.mjs  (R2 en mémoire, éditeur fictif connecté)
+// Lancement manuel : node tests/helpers/serveur.mjs  (base D1 en mémoire, éditeur fictif connecté)
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { R2Memoire } = await import('./r2-memoire.mjs');
+  const { D1Memoire } = await import('./d1-memoire.mjs');
   const { preparerAcces, envProtege, EDITEUR } = await import('./acces.mjs');
   const acces = await preparerAcces();
-  const { adresse } = await demarrerServeur({ env: envProtege(new R2Memoire()), jeton: acces.jeton, utilisateur: EDITEUR });
+  const { adresse } = await demarrerServeur({ env: envProtege(new D1Memoire()), jeton: acces.jeton, utilisateur: EDITEUR });
   console.log(`Page de test : ${adresse}/outils.html (connecté en tant que ${EDITEUR}, données en mémoire)`);
 }

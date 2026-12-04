@@ -3,8 +3,8 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../worker/src/index.js';
-import { R2Memoire } from './helpers/r2-memoire.mjs';
-import { D1Memoire } from './helpers/d1-memoire.mjs';
+import { readFileSync } from 'node:fs';
+import { D1Memoire, MIGRATIONS } from './helpers/d1-memoire.mjs';
 import { preparerAcces, envProtege, EDITEUR, AUTRE_PERSONNE } from './helpers/acces.mjs';
 
 const ORIGINE = 'https://outils.test';
@@ -38,7 +38,7 @@ function baseRemplie() {
   }
   return db;
 }
-const envD1 = (db, extra = {}) => envProtege(new R2Memoire(), { DB: db, ...extra });
+const envD1 = (db, extra = {}) => envProtege(db, extra);
 
 describe('GET /api/d1/fiches : lecture filtrée et paginée', () => {
   it('page 1 : 20 fiches, des plus récentes aux plus anciennes, JSON, sans e-mail', async () => {
@@ -95,7 +95,7 @@ describe('GET /api/d1/fiches : lecture filtrée et paginée', () => {
   });
 
   it('liaison DB absente : 503 ; mauvaise méthode : 405 ; CORS des lectures publiques', async () => {
-    assert.equal((await appel(envProtege(new R2Memoire()), 'GET', '/api/d1/fiches')).status, 503);
+    assert.equal((await appel(envProtege(undefined), 'GET', '/api/d1/fiches')).status, 503);
     assert.equal((await appel(envD1(baseRemplie()), 'POST', '/api/d1/fiches', { corps: {} })).status, 405);
     const r = await appel(envD1(baseRemplie()), 'GET', '/api/d1/fiches', { entetes: { Origin: 'https://gregfour94.github.io' } });
     assert.equal(r.entetes.get('access-control-allow-origin'), 'https://gregfour94.github.io');
@@ -114,6 +114,7 @@ describe('POST /edition/commentaires : commentaire dans D1', () => {
     assert.match(r.entetes.get('content-type'), /^application\/json/);
     assert.deepEqual(Object.keys(r.donnees.commentaire).sort(), ['creeLe', 'ficheId', 'id', 'texte']);
     assert.equal(r.donnees.commentaire.ficheId, 'o-03');
+    assert.match(r.donnees.commentaire.creeLe, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, 'date ISO');
     const lignes = db.lignes('SELECT fiche_id, auteur_email, texte FROM commentaires');
     assert.deepEqual(lignes.map(l => ({ ...l })), [{ fiche_id: 'o-03', auteur_email: EDITEUR, texte: 'Très utile.' }]);
   });
@@ -179,7 +180,32 @@ describe('POST /edition/commentaires : commentaire dans D1', () => {
   });
 
   it('liaison DB absente : 503 ; mauvaise méthode : 405', async () => {
-    assert.equal((await appel(envProtege(new R2Memoire()), 'POST', '/edition/commentaires', { jeton: await acces.jeton(), corps: { ficheId: 'o-03', texte: 'x' } })).status, 503);
+    assert.equal((await appel(envProtege(undefined), 'POST', '/edition/commentaires', { jeton: await acces.jeton(), corps: { ficheId: 'o-03', texte: 'x' } })).status, 503);
     assert.equal((await appel(envD1(baseRemplie()), 'GET', '/edition/commentaires', { jeton: await acces.jeton() })).status, 405);
+  });
+});
+
+describe('schéma : migrations et schema.sql', () => {
+  const structure = db => Object.fromEntries(['fiches', 'commentaires'].map(table => [table, {
+    colonnes: db.lignes(`PRAGMA table_info(${table})`),
+    index: db.lignes(`PRAGMA index_list(${table})`).map(i => ({ ...i, colonnes: db.lignes(`PRAGMA index_info(${i.name})`).map(c => c.name) }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+    clesEtrangeres: db.lignes(`PRAGMA foreign_key_list(${table})`)
+  }]));
+
+  it('les migrations donnent exactement les tables décrites dans worker/schema.sql', () => {
+    const schema = readFileSync(new URL('../worker/schema.sql', import.meta.url), 'utf8');
+    assert.deepEqual(structure(new D1Memoire()), structure(new D1Memoire({ schema })));
+  });
+
+  it('la migration 0002 s\'applique sur une base déjà remplie (comme la base en ligne)', () => {
+    const db = new D1Memoire({ schema: MIGRATIONS[0] });
+    db.executer("INSERT INTO fiches (id, slug, titre, description, categorie) VALUES ('o-01', 'outil-01', 'Outil', 'Desc', 'code')");
+    db.executer("INSERT INTO commentaires (fiche_id, texte) VALUES ('o-01', 'Bonjour')");
+    for (const m of MIGRATIONS.slice(1)) db.db.exec(m);
+    assert.deepEqual(db.lignes('SELECT titre, url, type, champs_perso, types_perso, created_at FROM fiches'),
+      [{ titre: 'Outil', url: '', type: '', champs_perso: '{}', types_perso: '{}', created_at: null }]);
+    assert.deepEqual(db.lignes('SELECT texte, source_id FROM commentaires'), [{ texte: 'Bonjour', source_id: null }]);
+    assert.throws(() => db.executer("UPDATE fiches SET champs_perso = 'pas du json'"), /CHECK constraint failed/);
   });
 });

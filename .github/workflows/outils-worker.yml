@@ -16,6 +16,8 @@ on:
       - '*.css'
       - '*.js'
       - 'worker/src/**'
+      - 'worker/migrations/**'
+      - 'worker/schema.sql'
       - 'tests/**'
       - 'package*.json'
       - 'wrangler.jsonc'
@@ -27,6 +29,8 @@ on:
       - '*.css'
       - '*.js'
       - 'worker/src/**'
+      - 'worker/migrations/**'
+      - 'worker/schema.sql'
       - 'tests/**'
       - 'package*.json'
       - 'wrangler.jsonc'
@@ -92,4 +96,7 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: "4.151.1"
-          command: deploy
+          # Migrations D1 d'abord (jamais rejouées), puis déploiement.
+          command: |
+            d1 migrations apply claude-prime-db --remote
+            deploy

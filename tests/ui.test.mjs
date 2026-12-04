@@ -1,11 +1,12 @@
 // Tests de la page outils.html dans un vrai navigateur (Chromium via Playwright).
-// Le serveur de test sert la page et transmet /api/* au code du Worker (R2 en mémoire, Access simulé).
+// Le serveur de test sert la page et transmet /api/* au code du Worker (base D1 en mémoire, Access simulé).
 // Lancement : npm run test:ui   (en local : npx playwright install chromium la première fois)
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { demarrerServeur } from './helpers/serveur.mjs';
 import { R2Memoire } from './helpers/r2-memoire.mjs';
+import { D1Memoire } from './helpers/d1-memoire.mjs';
 import { preparerAcces, envProtege, EDITEUR, AUTRE_PERSONNE } from './helpers/acces.mjs';
 import { OUTILS_INITIAUX } from '../outils-data.js';
 import { ficheInitiale } from '../outils-schema.js';
@@ -13,7 +14,6 @@ import { choixDejaFait } from './helpers/consentement.mjs';
 
 const A = OUTILS_INITIAUX[0]; // Aider
 const B = OUTILS_INITIAUX[1]; // Claude Code
-const cle = id => `fiches/${id}.json`;
 
 let navigateur, acces;
 before(async () => {
@@ -25,22 +25,22 @@ after(async () => {
   acces?.restaurer();
 });
 
-function r2Initialise({ persoA = false } = {}) {
-  const r2 = new R2Memoire();
-  for (const o of OUTILS_INITIAUX) r2.ecrireJson(cle(o.outilId), ficheInitiale(o, '2026-11-01T00:00:00.000Z'));
+function baseInitialisee({ persoA = false } = {}) {
+  const db = new D1Memoire();
+  for (const o of OUTILS_INITIAUX) db.ecrireFiche(ficheInitiale(o, '2026-11-01T00:00:00.000Z'));
   if (persoA) {
-    const f = r2.lireJson(cle(A.outilId));
+    const f = db.lireFiche(A.outilId);
     Object.assign(f.champs, { gratuit: false, note: 0, testeLe: '2026-11-01', langages: ['Python', 'JavaScript'], remarque: 'Ligne 1\nLigne 2', documentation: 'https://aider.chat/docs/' });
     Object.assign(f.types, { gratuit: 'booleen', note: 'nombre', testeLe: 'date', langages: 'liste', remarque: 'texteLong', documentation: 'url' });
-    r2.ecrireJson(cle(A.outilId), f);
+    db.ecrireFiche(f);
   }
-  return r2;
+  return db;
 }
 
-// Ouvre la page sur un serveur de test ; renvoie { page, serveur, erreurs, r2 }.
+// Ouvre la page sur un serveur de test ; renvoie { page, serveur, erreurs, db }.
 // Le serveur et la page sont fermés à la fin du test, même s'il échoue (sinon Node resterait bloqué).
-async function ouvrir(t, { r2 = r2Initialise(), env, utilisateur = EDITEUR, sansApi = false } = {}) {
-  const serveur = await demarrerServeur({ env: env || envProtege(r2), jeton: acces.jeton, utilisateur, sansApi });
+async function ouvrir(t, { db = baseInitialisee(), env, utilisateur = EDITEUR, sansApi = false } = {}) {
+  const serveur = await demarrerServeur({ env: env || envProtege(db), jeton: acces.jeton, utilisateur, sansApi });
   const page = await navigateur.newPage();
   await choixDejaFait(page);
   t.after(async () => { await page.close(); await serveur.fermer(); });
@@ -50,7 +50,7 @@ async function ouvrir(t, { r2 = r2Initialise(), env, utilisateur = EDITEUR, sans
   page.on('dialog', d => d.accept());
   await page.goto(serveur.adresse + '/outils.html');
   await page.waitForFunction(() => !document.getElementById('statut').textContent.includes('Chargement'));
-  return { page, serveur, erreurs, r2 };
+  return { page, serveur, erreurs, db };
 }
 
 const carte = (page, id) => page.locator(`.card[data-outil-id="${id}"]`);
@@ -80,8 +80,8 @@ describe('page outils.html dans le navigateur', { timeout: 60000 }, () => {
   });
 
   it('protection non configurée : modifications désactivées', async t => {
-    const r2 = r2Initialise();
-    const { page } = await ouvrir(t, { env: { FICHES: r2 } });
+    const db = baseInitialisee();
+    const { page } = await ouvrir(t, { env: { DB: db } });
     assert.match(await page.innerText('#statut'), /Modifications désactivées : ACCESS_TEAM_DOMAIN n'est pas configuré/);
     assert.equal(await page.locator('.card-actions button:enabled').count(), 0);
     assert.equal(await page.locator('.card-actions button:disabled').count(), 142);
@@ -109,22 +109,22 @@ describe('page outils.html dans le navigateur', { timeout: 60000 }, () => {
   });
 
   it('initialisation unique depuis la page, sans écraser une fiche déjà modifiée', async t => {
-    const r2 = new R2Memoire();
-    r2.ecrireJson(cle(A.outilId), { ...ficheInitiale(A), version: 4, champs: { ...ficheInitiale(A).champs, nom: 'Aider déjà modifié' } });
-    const { page } = await ouvrir(t, { r2 });
+    const db = new D1Memoire();
+    db.ecrireFiche({ ...ficheInitiale(A), version: 4, champs: { ...ficheInitiale(A).champs, nom: 'Aider déjà modifié' } });
+    const { page } = await ouvrir(t, { db });
     assert.equal(await carte(page, B.outilId).getByText('Modifier la fiche').isDisabled(), true, 'fiche non initialisée');
     await page.click('#initialiser');
     await page.waitForSelector('#statut >> text=Initialisation');
     assert.match(await page.innerText('#statut'), /70 fiches créées, 1 déjà présente/);
     assert.equal(await page.locator('#initialiser').count(), 0);
-    assert.equal(r2.lireJson(cle(A.outilId)).champs.nom, 'Aider déjà modifié');
+    assert.equal(db.lireFiche(A.outilId).champs.nom, 'Aider déjà modifié');
     await page.reload();
     await page.waitForSelector('#statut >> text=71 fiches');
     assert.match(await carte(page, A.outilId).innerText(), /Aider déjà modifié/);
   });
 
   it('modifier tous les champs (y compris personnalisés), recharger, types préservés', async t => {
-    const { page, r2, erreurs } = await ouvrir(t, { r2: r2Initialise({ persoA: true }) });
+    const { page, db, erreurs } = await ouvrir(t, { db: baseInitialisee({ persoA: true }) });
     await carte(page, A.outilId).getByText('Modifier la fiche').click();
     // Tous les champs existants sont ouverts et préremplis.
     assert.equal(await page.inputValue('#champ-nom'), A.nom);
@@ -153,7 +153,7 @@ describe('page outils.html dans le navigateur', { timeout: 60000 }, () => {
     await page.click('#fiche-enregistrer');
     await page.waitForSelector('#statut >> text=enregistrée');
 
-    const f = r2.lireJson(cle(A.outilId));
+    const f = db.lireFiche(A.outilId);
     assert.deepEqual(f.champs, {
       nom: 'Aider (modifié)', url: 'https://aider.chat/', description: 'Nouvelle description.', categorie: 'learning', type: 'Terminal',
       gratuit: true, note: 4.5, testeLe: '2026-12-24', langages: ['Go', 'Rust'], remarque: 'Une remarque', documentation: 'http://exemple.org/doc'
@@ -175,8 +175,8 @@ describe('page outils.html dans le navigateur', { timeout: 60000 }, () => {
   });
 
   it('commenter A sans toucher B ; le texte s\'affiche comme du texte, jamais comme du HTML', async t => {
-    const { page, r2, erreurs } = await ouvrir(t);
-    const etagA = r2.etag(cle(A.outilId)), etagB = r2.etag(cle(B.outilId));
+    const { page, db, erreurs } = await ouvrir(t);
+    const etagA = db.empreinte(A.outilId), etagB = db.empreinte(B.outilId);
     const piege = '<img src=x onerror="window.__xss=1"><b>gras</b>';
     await carte(page, A.outilId).getByText('Ajouter un commentaire').click();
     await page.fill('#comm-texte', piege);
@@ -191,8 +191,8 @@ describe('page outils.html dans le navigateur', { timeout: 60000 }, () => {
     assert.equal(await cA.locator('img, b').count(), 0);
     assert.equal(await page.evaluate(() => window.__xss), undefined);
     assert.equal(await carte(page, B.outilId).locator('details').count(), 0);
-    assert.equal(r2.etag(cle(A.outilId)), etagA);
-    assert.equal(r2.etag(cle(B.outilId)), etagB);
+    assert.equal(db.empreinte(A.outilId), etagA);
+    assert.equal(db.empreinte(B.outilId), etagB);
     assert.deepEqual(erreurs, []);
   });
 
@@ -217,8 +217,8 @@ describe('page outils.html dans le navigateur', { timeout: 60000 }, () => {
   });
 
   it('envoi invalide refusé : rien n\'est enregistré', async t => {
-    const { page, r2, serveur } = await ouvrir(t);
-    const avant = r2.ecritures;
+    const { page, db, serveur } = await ouvrir(t);
+    const avant = db.ecritures;
     await carte(page, A.outilId).getByText('Modifier la fiche').click();
     await page.fill('#champ-url', 'javascript:alert(1)');
     await page.fill('#champ-nom', '');
@@ -240,29 +240,29 @@ describe('page outils.html dans le navigateur', { timeout: 60000 }, () => {
       return rep.status;
     }, A.outilId);
     assert.equal(r, 400);
-    assert.equal(r2.ecritures, avant);
+    assert.equal(db.ecritures, avant);
   });
 
   it('conflit signalé, la fiche plus récente n\'est pas écrasée', async t => {
-    const { page, r2 } = await ouvrir(t);
+    const { page, db } = await ouvrir(t);
     await carte(page, A.outilId).getByText('Modifier la fiche').click();
     // Pendant ce temps, un autre éditeur enregistre une version 2.
-    const autre = r2.lireJson(cle(A.outilId));
-    r2.ecrireJson(cle(A.outilId), { ...autre, version: 2, champs: { ...autre.champs, nom: 'Nom de l\'autre éditeur' } });
+    const autre = db.lireFiche(A.outilId);
+    db.ecrireFiche({ ...autre, version: 2, champs: { ...autre.champs, nom: 'Nom de l\'autre éditeur' } });
 
     await page.fill('#champ-nom', 'Mon nom');
     await page.click('#fiche-enregistrer');
     await page.waitForSelector('#fiche-alerte >> text=Conflit');
     assert.match(await page.innerText('#fiche-alerte'), /version 1 → 2/);
-    assert.equal(r2.lireJson(cle(A.outilId)).champs.nom, 'Nom de l\'autre éditeur');
+    assert.equal(db.lireFiche(A.outilId).champs.nom, 'Nom de l\'autre éditeur');
     await page.click('#fiche-alerte >> text=Charger la version enregistrée');
     assert.equal(await page.inputValue('#champ-nom'), 'Nom de l\'autre éditeur');
     assert.match(await page.innerText('#fiche-meta'), /version 2/);
   });
 
   it('connexion perdue avant l\'envoi : refus serveur, rien n\'est écrit', async t => {
-    const { page, r2, serveur } = await ouvrir(t);
-    const avant = r2.ecritures;
+    const { page, db, serveur } = await ouvrir(t);
+    const avant = db.ecritures;
     await carte(page, A.outilId).getByText('Modifier la fiche').click();
     serveur.etat.utilisateur = null; // la session Access a expiré
     await page.fill('#champ-nom', 'Tentative');
@@ -271,13 +271,13 @@ describe('page outils.html dans le navigateur', { timeout: 60000 }, () => {
     serveur.etat.utilisateur = AUTRE_PERSONNE; // connecté avec un compte non autorisé
     await page.click('#fiche-enregistrer');
     await page.waitForSelector('#fiche-alerte >> text=autorisé');
-    assert.equal(r2.ecritures, avant);
-    assert.equal(r2.lireJson(cle(A.outilId)).champs.nom, A.nom);
+    assert.equal(db.ecritures, avant);
+    assert.equal(db.lireFiche(A.outilId).champs.nom, A.nom);
   });
   it('envoyer un message : enregistré dans DATA pour un éditeur, désactivé sinon', async t => {
     const data = new R2Memoire();
-    const r2 = r2Initialise();
-    const { page } = await ouvrir(t, { env: envProtege(r2, { DATA: data }) });
+    const db = baseInitialisee();
+    const { page } = await ouvrir(t, { env: envProtege(db, { DATA: data }) });
     await page.click('#message-envoyer');
     assert.match(await page.innerText('#message-etat'), /vide/);
     assert.equal(await page.getAttribute('#message-texte', 'aria-invalid'), 'true');
@@ -288,9 +288,9 @@ describe('page outils.html dans le navigateur', { timeout: 60000 }, () => {
     const cles = [...data.objets.keys()];
     assert.equal(cles.length, 1);
     assert.equal(data.lireJson(cles[0]).message, 'Merci pour l\'atelier <b>!</b>');
-    assert.equal(r2.ecritures, 0, 'les fiches ne sont pas touchées');
+    assert.equal(db.ecritures, 0, 'les fiches ne sont pas touchées');
 
-    const { page: visiteur } = await ouvrir(t, { env: envProtege(r2Initialise(), { DATA: new R2Memoire() }), utilisateur: null });
+    const { page: visiteur } = await ouvrir(t, { env: envProtege(baseInitialisee(), { DATA: new R2Memoire() }), utilisateur: null });
     assert.equal(await visiteur.isDisabled('#message-texte'), true);
     assert.equal(await visiteur.isDisabled('#message-envoyer'), true);
   });

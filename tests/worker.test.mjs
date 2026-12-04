@@ -1,16 +1,16 @@
-// Tests du Worker (fiches + commentaires dans R2, protection des modifications).
+// Tests du Worker (fiches + commentaires dans D1, protection des modifications).
 // Lancement : npm run test:worker
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../worker/src/index.js';
 import { OUTILS_INITIAUX } from '../outils-data.js';
 import { R2Memoire } from './helpers/r2-memoire.mjs';
+import { D1Memoire } from './helpers/d1-memoire.mjs';
 import { preparerAcces, envProtege, EDITEUR, AUTRE_PERSONNE, AUD_TEST } from './helpers/acces.mjs';
 
 const ORIGINE = 'https://outils.test';
 const A = OUTILS_INITIAUX[0]; // Aider
 const B = OUTILS_INITIAUX[1]; // Claude Code
-const cle = id => `fiches/${id}.json`;
 
 let acces;
 before(async () => { acces = await preparerAcces(); });
@@ -37,11 +37,11 @@ const lire = env => appel(env, 'GET', '/api/fiches');
 const ficheDe = (lecture, id) => lecture.donnees.fiches.find(f => f.outilId === id);
 
 async function envInitialise() {
-  const r2 = new R2Memoire();
-  const env = envProtege(r2);
+  const db = new D1Memoire();
+  const env = envProtege(db);
   const r = await appel(env, 'POST', '/edition/initialisation', { jeton: await acces.jeton() });
   assert.equal(r.status, 200);
-  return { r2, env };
+  return { db, env };
 }
 
 async function modifier(env, id, changements, { version, jeton } = {}) {
@@ -61,8 +61,8 @@ describe('protection non configurée : modifications désactivées', () => {
   };
   for (const [titre, extra] of Object.entries(manques)) {
     it(titre, async () => {
-      const r2 = new R2Memoire();
-      const env = envProtege(r2, extra);
+      const db = new D1Memoire();
+      const env = envProtege(db, extra);
       const jeton = await acces.jeton();
       for (const [m, chemin, corps] of [
         ['GET', '/edition/session'],
@@ -74,7 +74,7 @@ describe('protection non configurée : modifications désactivées', () => {
         assert.equal(r.status, 503, `${m} ${chemin}`);
         assert.equal(r.donnees.code, 'modifications_desactivees');
       }
-      assert.equal(r2.ecritures, 0);
+      assert.equal(db.ecritures, 0);
       assert.equal((await lire(env)).status, 200, 'la lecture reste possible');
     });
   }
@@ -82,27 +82,26 @@ describe('protection non configurée : modifications désactivées', () => {
 
 describe('EDITEURS facultatif : la règle Allow de l\'application Access décide', () => {
   it('EDITEURS vide : tout jeton valide est accepté, l\'e-mail est noté', async () => {
-    const r2 = new R2Memoire();
-    const env = envProtege(r2, { EDITEURS: '' });
+    const db = new D1Memoire();
+    const env = envProtege(db, { EDITEURS: '' });
     const s = await appel(env, 'GET', '/edition/session', { jeton: await acces.jeton({ email: AUTRE_PERSONNE }) });
     assert.equal(s.status, 200);
     assert.equal(s.donnees.email, AUTRE_PERSONNE);
     assert.equal((await appel(env, 'POST', '/edition/initialisation', { jeton: await acces.jeton({ email: AUTRE_PERSONNE }) })).status, 200);
     const c = await appel(env, 'POST', `/edition/fiches/${A.outilId}/commentaires`, { jeton: await acces.jeton({ email: AUTRE_PERSONNE }), corps: { texte: 'ok' } });
     assert.equal(c.status, 201);
-    const stocke = r2.lireJson([...r2.objets.keys()].find(k => k.startsWith('commentaires/')));
-    assert.equal(stocke.auteur, AUTRE_PERSONNE);
+    assert.deepEqual(db.lignes('SELECT auteur_email FROM commentaires'), [{ auteur_email: AUTRE_PERSONNE }]);
     assert.equal(c.donnees.commentaire.auteur, undefined, 'e-mail non affiché');
   });
 
   it('jeton valide mais sans e-mail (jeton de service) : refusé', async () => {
-    const env = envProtege(new R2Memoire(), { EDITEURS: '' });
+    const env = envProtege(new D1Memoire(), { EDITEURS: '' });
     const r = await appel(env, 'GET', '/edition/session', { jeton: await acces.jeton({ email: null }) });
     assert.equal(r.status, 403);
   });
 
   it('mauvaise audience, jeton périmé, faux jeton : 401 même sans EDITEURS', async () => {
-    const env = envProtege(new R2Memoire(), { EDITEURS: '' });
+    const env = envProtege(new D1Memoire(), { EDITEURS: '' });
     for (const jeton of [await acces.jeton({ aud: 'autre' }), await acces.jeton({ exp: Math.floor(Date.now() / 1000) - 5 }), 'a.b.c', await acces.jeton({ cle: acces.pirate })]) {
       assert.equal((await appel(env, 'GET', '/edition/session', { jeton })).status, 401);
     }
@@ -110,10 +109,10 @@ describe('EDITEURS facultatif : la règle Allow de l\'application Access décide
 });
 
 describe('accès non autorisé', () => {
-  let r2, env, ecrituresAvant;
+  let db, env, ecrituresAvant;
   beforeEach(async () => {
-    ({ r2, env } = await envInitialise());
-    ecrituresAvant = r2.ecritures;
+    ({ db, env } = await envInitialise());
+    ecrituresAvant = db.ecritures;
   });
   const routes = () => [
     ['PUT', `/edition/fiches/${A.outilId}`, { version: 1, champs: { ...ficheInitialeDe(A).champs, nom: 'Piraté' }, types: ficheInitialeDe(A).types }],
@@ -138,7 +137,7 @@ describe('accès non autorisé', () => {
         const r = await appel(env, m, chemin, { jeton, corps });
         assert.equal(r.status, attendu, `${m} ${chemin}`);
       }
-      assert.equal(r2.ecritures, ecrituresAvant);
+      assert.equal(db.ecritures, ecrituresAvant);
       assert.equal(ficheDe(await lire(env), A.outilId).champs.nom, A.nom);
     });
   }
@@ -147,7 +146,7 @@ describe('accès non autorisé', () => {
     const faux = b({ alg: 'none', kid: 'cle-test-1' }) + '.' + b({ aud: [AUD_TEST], email: EDITEUR, exp: 9999999999 }) + '.';
     const r = await appel(env, 'POST', `/edition/fiches/${A.outilId}/commentaires`, { jeton: faux, corps: { texte: 'x' } });
     assert.equal(r.status, 401);
-    assert.equal(r2.ecritures, ecrituresAvant);
+    assert.equal(db.ecritures, ecrituresAvant);
   });
   it('envoi depuis un autre site (Origin étrangère ou absente) → 403', async () => {
     const jeton = await acces.jeton();
@@ -156,7 +155,7 @@ describe('accès non autorisé', () => {
       assert.equal(r.status, 403);
       assert.equal(r.donnees.code, 'origine_refusee');
     }
-    assert.equal(r2.ecritures, ecrituresAvant);
+    assert.equal(db.ecritures, ecrituresAvant);
   });
   it('session : éditeur autorisé reconnu', async () => {
     const r = await appel(env, 'GET', '/edition/session', { jeton: await acces.jeton({ email: 'PROF@ecole.example' }) });
@@ -172,52 +171,191 @@ function ficheInitialeDe(outil) {
   };
 }
 
+const initialiser = async env => appel(env, 'POST', '/edition/initialisation', { jeton: await acces.jeton() });
+
 describe('initialisation unique des fiches', () => {
   it('lecture avant initialisation : aucune fiche, 71 manquantes, rien n\'est écrit', async () => {
-    const r2 = new R2Memoire();
-    const env = envProtege(r2);
+    const db = new D1Memoire();
+    const env = envProtege(db);
     const r = await lire(env);
     assert.equal(r.status, 200);
     assert.deepEqual(r.donnees.fiches, []);
     assert.equal(r.donnees.manquantes, OUTILS_INITIAUX.length);
-    assert.equal(r2.ecritures, 0);
+    assert.equal(db.ecritures, 0);
   });
 
-  it('crée une fiche JSON par outil avec son outilId, puis ne recrée rien', async () => {
-    const { r2, env } = await envInitialise();
-    assert.equal(r2.ecritures, OUTILS_INITIAUX.length);
+  it('crée une ligne par outil avec son outilId (un seul batch), puis ne recrée rien', async () => {
+    const { db, env } = await envInitialise();
+    assert.equal(db.ecritures, 1, 'toutes les fiches en une requête');
+    assert.equal(db.lignes('SELECT COUNT(*) AS n FROM fiches')[0].n, OUTILS_INITIAUX.length);
     for (const o of OUTILS_INITIAUX) {
-      const f = r2.lireJson(cle(o.outilId));
-      assert.equal(f.outilId, o.outilId);
+      const f = db.lireFiche(o.outilId);
       assert.equal(f.version, 1);
       assert.deepEqual(f.champs, ficheInitialeDe(o).champs);
+      assert.equal(f.modifiePar, null);
     }
-    const encore = await appel(env, 'POST', '/edition/initialisation', { jeton: await acces.jeton() });
-    assert.deepEqual(encore.donnees, { creees: 0, dejaPresentes: OUTILS_INITIAUX.length });
-    assert.equal(r2.ecritures, OUTILS_INITIAUX.length);
+    const encore = await initialiser(env);
+    assert.deepEqual(encore.donnees, { creees: 0, importees: 0, dejaPresentes: OUTILS_INITIAUX.length, commentairesImportes: 0, r2Invalides: [] });
+    assert.equal(db.ecritures, 1);
     assert.equal((await lire(env)).donnees.manquantes, 0);
   });
 
+  it('slugs uniques tirés du nom, sans accents', async () => {
+    const { db } = await envInitialise();
+    const slugs = db.lignes('SELECT slug FROM fiches').map(l => l.slug);
+    assert.equal(new Set(slugs).size, OUTILS_INITIAUX.length);
+    assert.ok(slugs.every(x => /^[a-z0-9]+(-[a-z0-9]+)*$/.test(x)), slugs.join(' '));
+    assert.equal(db.lignes('SELECT slug FROM fiches WHERE id = ?', B.outilId)[0].slug, 'claude-code');
+  });
+
+  it('slug déjà pris par une autre fiche : suffixé par l\'identifiant', async () => {
+    const db = new D1Memoire();
+    db.ecrireFiche({ outilId: 'o-autre000', slug: 'claude-code', version: 1, ...ficheInitialeDe(A) });
+    await initialiser(envProtege(db));
+    assert.equal(db.lignes('SELECT slug FROM fiches WHERE id = ?', B.outilId)[0].slug, `claude-code-${B.outilId}`);
+  });
+
   it('n\'écrase jamais une fiche modifiée (nouvelle initialisation, nouveaux chargements)', async () => {
-    const { r2, env } = await envInitialise();
+    const { db, env } = await envInitialise();
     assert.equal((await modifier(env, A.outilId, { nom: 'Aider modifié' })).status, 200);
-    const etag = r2.etag(cle(A.outilId));
-    await appel(env, 'POST', '/edition/initialisation', { jeton: await acces.jeton() });
+    const empreinte = db.empreinte(A.outilId);
+    await initialiser(env);
     await lire(env);
     await lire(env);
-    assert.equal(r2.etag(cle(A.outilId)), etag);
+    assert.equal(db.empreinte(A.outilId), empreinte);
     const f = ficheDe(await lire(env), A.outilId);
     assert.equal(f.champs.nom, 'Aider modifié');
     assert.equal(f.version, 2);
   });
 
   it('complète seulement les fiches manquantes', async () => {
+    const db = new D1Memoire();
+    const env = envProtege(db);
+    db.ecrireFiche({ outilId: A.outilId, version: 7, champs: { ...ficheInitialeDe(A).champs, nom: 'Déjà là' }, types: ficheInitialeDe(A).types });
+    const r = await initialiser(env);
+    assert.equal(r.donnees.creees, OUTILS_INITIAUX.length - 1);
+    assert.equal(r.donnees.dejaPresentes, 1);
+    assert.equal(db.lireFiche(A.outilId).champs.nom, 'Déjà là');
+    assert.equal(db.lireFiche(A.outilId).version, 7);
+  });
+});
+
+describe('migration des fiches R2 vers D1 (initialisation)', () => {
+  const perso = {
+    champs: { gratuit: false, note: 0, testeLe: '2026-11-01', langages: ['Python', 'Go'], remarque: 'Ligne 1\nLigne 2' },
+    types: { gratuit: 'booleen', note: 'nombre', testeLe: 'date', langages: 'liste', remarque: 'texteLong' }
+  };
+  // Ancien bucket R2 tel que l'écrivait la version précédente du Worker.
+  function ancienR2() {
     const r2 = new R2Memoire();
-    const env = envProtege(r2);
-    r2.ecrireJson(cle(A.outilId), { outilId: A.outilId, version: 7, champs: { ...ficheInitialeDe(A).champs, nom: 'Déjà là' }, types: ficheInitialeDe(A).types });
-    const r = await appel(env, 'POST', '/edition/initialisation', { jeton: await acces.jeton() });
-    assert.deepEqual(r.donnees, { creees: OUTILS_INITIAUX.length - 1, dejaPresentes: 1 });
-    assert.equal(r2.lireJson(cle(A.outilId)).champs.nom, 'Déjà là');
+    const base = ficheInitialeDe(A);
+    r2.ecrireJson(`fiches/${A.outilId}.json`, {
+      outilId: A.outilId, version: 4,
+      champs: { ...base.champs, nom: 'Aider (modifié dans R2)', ...perso.champs }, types: { ...base.types, ...perso.types },
+      creeLe: '2026-11-01T08:00:00.000Z', modifieLe: '2026-11-20T09:30:00.000Z', modifiePar: EDITEUR
+    });
+    r2.ecrireJson(`fiches/${B.outilId}.json`, { outilId: B.outilId, version: 1, ...ficheInitialeDe(B), creeLe: '2026-11-01T08:00:00.000Z', modifieLe: '2026-11-01T08:00:00.000Z' });
+    const commentaire = (id, texte, creeLe, auteur) => r2.ecrireJson(`commentaires/${A.outilId}/${Date.parse(creeLe)}-${id}.json`, { commentaireId: id, outilId: A.outilId, texte, creeLe, auteur });
+    commentaire('c-2', 'Second', '2026-11-22T10:00:00.000Z', AUTRE_PERSONNE);
+    commentaire('c-1', 'Premier', '2026-11-21T10:00:00.000Z', EDITEUR);
+    return r2;
+  }
+
+  it('copie les fiches R2 (version, champs personnalisés, dates, éditeur) et leurs commentaires ; R2 n\'est pas modifié', async () => {
+    const r2 = ancienR2();
+    const ecrituresR2 = r2.ecritures;
+    const db = new D1Memoire();
+    const env = envProtege(db, { FICHES: r2 });
+    const r = await initialiser(env);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.donnees, { creees: OUTILS_INITIAUX.length - 2, importees: 2, dejaPresentes: 0, commentairesImportes: 2, r2Invalides: [] });
+    assert.equal(r2.ecritures, ecrituresR2, 'R2 seulement lu');
+
+    const l = await lire(env);
+    const f = ficheDe(l, A.outilId);
+    assert.equal(f.version, 4);
+    assert.deepEqual(f.champs, { ...ficheInitialeDe(A).champs, nom: 'Aider (modifié dans R2)', ...perso.champs });
+    assert.deepEqual(f.types, { ...ficheInitialeDe(A).types, ...perso.types });
+    assert.strictEqual(f.champs.gratuit, false);
+    assert.strictEqual(f.champs.note, 0);
+    assert.equal(f.creeLe, '2026-11-01T08:00:00.000Z');
+    assert.equal(f.modifieLe, '2026-11-20T09:30:00.000Z');
+    assert.equal(f.modifiePar, undefined, 'e-mail jamais renvoyé');
+    assert.equal(db.lireFiche(A.outilId).modifiePar, EDITEUR, 'mais conservé en base');
+    assert.deepEqual(l.donnees.commentaires[A.outilId].map(c => c.texte), ['Premier', 'Second'], 'ordre chronologique');
+    assert.deepEqual(db.lignes('SELECT auteur_email, source_id FROM commentaires ORDER BY created_at'), [
+      { auteur_email: EDITEUR, source_id: 'r2:c-1' }, { auteur_email: AUTRE_PERSONNE, source_id: 'r2:c-2' }
+    ]);
+    assert.equal(l.donnees.manquantes, 0);
+
+    // La fiche importée se modifie normalement, à partir de sa version R2.
+    const m = await modifier(env, A.outilId, { note: 5 });
+    assert.equal(m.status, 200);
+    assert.equal(m.donnees.fiche.version, 5);
+  });
+
+  it('relancer l\'initialisation ne copie rien deux fois', async () => {
+    const db = new D1Memoire();
+    const env = envProtege(db, { FICHES: ancienR2() });
+    await initialiser(env);
+    const encore = await initialiser(env);
+    assert.deepEqual(encore.donnees, { creees: 0, importees: 0, dejaPresentes: OUTILS_INITIAUX.length, commentairesImportes: 0, r2Invalides: [] });
+    assert.equal(db.lignes('SELECT COUNT(*) AS n FROM commentaires')[0].n, 2);
+  });
+
+  it('une fiche déjà dans D1 garde sa version D1 ; ses commentaires R2 ne sont pas recopiés', async () => {
+    const db = new D1Memoire();
+    db.ecrireFiche({ outilId: A.outilId, version: 9, champs: { ...ficheInitialeDe(A).champs, nom: 'Version D1' }, types: ficheInitialeDe(A).types });
+    const r = await initialiser(envProtege(db, { FICHES: ancienR2() }));
+    assert.equal(r.donnees.importees, 1, 'seulement B');
+    assert.equal(r.donnees.commentairesImportes, 0);
+    assert.equal(db.lireFiche(A.outilId).champs.nom, 'Version D1');
+    assert.equal(db.lireFiche(A.outilId).version, 9);
+  });
+
+  it('fiche R2 illisible ou invalide : créée depuis la liste d\'origine et signalée', async () => {
+    const r2 = new R2Memoire();
+    r2.objets.set(`fiches/${A.outilId}.json`, { corps: '{pas du json', etag: 'x', uploaded: new Date() });
+    r2.ecrireJson(`fiches/${B.outilId}.json`, { outilId: B.outilId, version: 2, champs: { nom: '' }, types: { nom: 'texte' } });
+    const C = OUTILS_INITIAUX[2];
+    r2.ecrireJson(`fiches/${C.outilId}.json`, { outilId: A.outilId, version: 3, ...ficheInitialeDe(A) }); // rangée sous le mauvais identifiant
+    const db = new D1Memoire();
+    const r = await initialiser(envProtege(db, { FICHES: r2 }));
+    assert.deepEqual(r.donnees.r2Invalides.sort(), [A.outilId, B.outilId, C.outilId].sort());
+    assert.equal(r.donnees.creees, OUTILS_INITIAUX.length);
+    assert.equal(db.lireFiche(C.outilId).champs.nom, C.nom);
+    assert.equal(db.lireFiche(A.outilId).champs.nom, A.nom);
+    assert.equal(db.lireFiche(B.outilId).version, 1);
+  });
+
+  it('commentaires R2 invalides ignorés, les autres importés', async () => {
+    const r2 = ancienR2();
+    r2.ecrireJson(`commentaires/${A.outilId}/0-vide.json`, { commentaireId: 'c-vide', outilId: A.outilId, texte: '   ' });
+    r2.ecrireJson(`commentaires/${A.outilId}/0-autre.json`, { commentaireId: 'c-autre', outilId: B.outilId, texte: 'mauvais outil' });
+    const db = new D1Memoire();
+    const r = await initialiser(envProtege(db, { FICHES: r2 }));
+    assert.equal(r.donnees.commentairesImportes, 2);
+  });
+
+  it('échec en cours d\'écriture : rien n\'est enregistré (tout ou rien)', async () => {
+    const db = new D1Memoire();
+    // Erreur SQL forcée sur la 2e requête du batch (commentaires) : la 1re (fiches) doit être annulée.
+    db.avantEcriture = async () => { db.db.exec('DROP TABLE commentaires'); };
+    const erreurConsole = console.error;
+    console.error = () => {};
+    try {
+      const r = await initialiser(envProtege(db, { FICHES: ancienR2() }));
+      assert.equal(r.status, 500);
+    } finally {
+      console.error = erreurConsole;
+    }
+    assert.equal(db.lignes('SELECT COUNT(*) AS n FROM fiches')[0].n, 0);
+  });
+
+  it('sans ancien bucket R2 relié : création depuis la liste d\'origine', async () => {
+    const db = new D1Memoire();
+    const r = await initialiser(envProtege(db));
+    assert.equal(r.donnees.creees, OUTILS_INITIAUX.length);
   });
 });
 
@@ -264,7 +402,7 @@ describe('modifier chaque champ puis recharger', () => {
     async function envAvecPerso() {
       const ctx = await envInitialise();
       const base = ficheInitialeDe(A);
-      ctx.r2.ecrireJson(cle(A.outilId), {
+      ctx.db.ecrireFiche({
         outilId: A.outilId, version: 1,
         champs: { ...base.champs, ...valeursPerso }, types: { ...base.types, ...typesPerso },
         creeLe: '2026-11-01T00:00:00.000Z', modifieLe: '2026-11-01T00:00:00.000Z'
@@ -296,14 +434,14 @@ describe('modifier chaque champ puis recharger', () => {
     });
 
     it('supprimer un champ personnalisé est refusé', async () => {
-      const { r2, env } = await envAvecPerso();
+      const { db, env } = await envAvecPerso();
       const f = ficheDe(await lire(env), A.outilId);
       const { gratuit, ...champs } = f.champs;
       const { gratuit: t, ...types } = f.types;
       const r = await appel(env, 'PUT', `/edition/fiches/${A.outilId}`, { jeton: await acces.jeton(), corps: { version: f.version, champs, types } });
       assert.equal(r.status, 400);
       assert.ok(r.donnees.erreurs.some(e => e.champ === 'gratuit'));
-      assert.strictEqual(r2.lireJson(cle(A.outilId)).champs.gratuit, false);
+      assert.strictEqual(db.lireFiche(A.outilId).champs.gratuit, false);
     });
 
     it('changer le type d\'un champ existant est refusé', async () => {
@@ -320,20 +458,19 @@ describe('modifier chaque champ puis recharger', () => {
 
 describe('commentaires', () => {
   it('commenter A sans toucher B', async () => {
-    const { r2, env } = await envInitialise();
-    const etagA = r2.etag(cle(A.outilId)), etagB = r2.etag(cle(B.outilId));
+    const { db, env } = await envInitialise();
+    const etagA = db.empreinte(A.outilId), etagB = db.empreinte(B.outilId);
     const r = await appel(env, 'POST', `/edition/fiches/${A.outilId}/commentaires`, { jeton: await acces.jeton(), corps: { texte: 'Très utile en terminal.' } });
     assert.equal(r.status, 201);
     const l = await lire(env);
     assert.equal(l.donnees.commentaires[A.outilId].length, 1);
     assert.equal(l.donnees.commentaires[A.outilId][0].texte, 'Très utile en terminal.');
     assert.equal(l.donnees.commentaires[B.outilId], undefined);
-    assert.equal(r2.etag(cle(A.outilId)), etagA, 'la fiche A n\'est pas réécrite');
-    assert.equal(r2.etag(cle(B.outilId)), etagB, 'la fiche B n\'est pas touchée');
+    assert.equal(db.empreinte(A.outilId), etagA, 'la fiche A n\'est pas réécrite');
+    assert.equal(db.empreinte(B.outilId), etagB, 'la fiche B n\'est pas touchée');
     assert.equal(ficheDe(l, A.outilId).version, 1);
-    const objets = [...r2.objets.keys()].filter(k => k.startsWith('commentaires/'));
-    assert.equal(objets.length, 1, 'un objet R2 séparé par commentaire');
-    assert.ok(objets[0].startsWith(`commentaires/${A.outilId}/`));
+    assert.deepEqual(db.lignes('SELECT fiche_id, texte FROM commentaires'), [{ fiche_id: A.outilId, texte: 'Très utile en terminal.' }],
+      'une ligne séparée par commentaire, reliée à la fiche A');
   });
 
   it('changer l\'URL (et le nom) de A ne perd pas ses commentaires', async () => {
@@ -351,7 +488,7 @@ describe('commentaires', () => {
   });
 
   it('le texte est conservé tel quel (y compris du HTML), sans adresse e-mail publique', async () => {
-    const { r2, env } = await envInitialise();
+    const { db, env } = await envInitialise();
     const texte = '<img src=x onerror="alert(1)"> <b>gras</b>';
     await appel(env, 'POST', `/edition/fiches/${A.outilId}/commentaires`, { jeton: await acces.jeton(), corps: { texte } });
     await modifier(env, A.outilId, { nom: 'Aider 2' });
@@ -360,8 +497,8 @@ describe('commentaires', () => {
     assert.equal(c.texte, texte);
     assert.equal(c.auteur, undefined);
     assert.equal(ficheDe(l, A.outilId).modifiePar, undefined);
-    const stocke = r2.lireJson([...r2.objets.keys()].find(k => k.startsWith('commentaires/')));
-    assert.equal(stocke.auteur, EDITEUR, 'l\'auteur reste enregistré dans R2');
+    assert.equal(db.lignes('SELECT auteur_email FROM commentaires')[0].auteur_email, EDITEUR, 'l\'auteur reste enregistré en base');
+    assert.equal(db.lireFiche(A.outilId).modifiePar, EDITEUR);
   });
 
   it('commentaire sur un outil sans fiche → 404', async () => {
@@ -388,32 +525,32 @@ describe('envois invalides refusés sans rien écrire', () => {
   };
   for (const [titre, changement] of Object.entries(invalides)) {
     it(titre, async () => {
-      const { r2, env } = await envInitialise();
-      const n = r2.ecritures;
+      const { db, env } = await envInitialise();
+      const n = db.ecritures;
       const r = await modifier(env, A.outilId, changement);
       assert.equal(r.status, 400);
       assert.equal(r.donnees.code, 'invalide');
       assert.ok(r.donnees.erreurs.length > 0);
-      assert.equal(r2.ecritures, n);
+      assert.equal(db.ecritures, n);
     });
   }
 
   it('types personnalisés mal formés', async () => {
-    const { r2, env } = await envInitialise();
+    const { db, env } = await envInitialise();
     const base = ficheInitialeDe(A);
-    r2.ecrireJson(cle(A.outilId), { outilId: A.outilId, version: 1, champs: { ...base.champs, gratuit: true, note: 1, testeLe: '2026-01-01', langages: ['a'] }, types: { ...base.types, gratuit: 'booleen', note: 'nombre', testeLe: 'date', langages: 'liste' } });
-    const n = r2.ecritures;
+    db.ecrireFiche({ outilId: A.outilId, version: 1, champs: { ...base.champs, gratuit: true, note: 1, testeLe: '2026-01-01', langages: ['a'] }, types: { ...base.types, gratuit: 'booleen', note: 'nombre', testeLe: 'date', langages: 'liste' } });
+    const n = db.ecritures;
     for (const changement of [{ gratuit: 'true' }, { note: '3' }, { note: Infinity }, { testeLe: '2026-02-30' }, { testeLe: '01/02/2026' }, { langages: [1] }, { langages: 'a' }, { langages: Array(51).fill('x') }]) {
       const r = await modifier(env, A.outilId, changement);
       assert.equal(r.status, 400, JSON.stringify(changement));
     }
-    assert.equal(r2.ecritures, n);
+    assert.equal(db.ecritures, n);
   });
 
   it('corps mal formés', async () => {
-    const { r2, env } = await envInitialise();
+    const { db, env } = await envInitialise();
     const jeton = await acces.jeton();
-    const n = r2.ecritures;
+    const n = db.ecritures;
     const chemin = `/edition/fiches/${A.outilId}`;
     assert.equal((await appel(env, 'PUT', chemin, { jeton, corps: '{pas du json' })).status, 400);
     assert.equal((await appel(env, 'PUT', chemin, { jeton, corps: '[]' })).status, 400);
@@ -426,13 +563,13 @@ describe('envois invalides refusés sans rien écrire', () => {
       const r = await appel(env, 'POST', `${chemin}/commentaires`, { jeton, corps: { texte } });
       assert.equal(r.status, 400, JSON.stringify(texte).slice(0, 20));
     }
-    assert.equal(r2.ecritures, n);
+    assert.equal(db.ecritures, n);
   });
 });
 
 describe('éditions concurrentes', () => {
   it('deux personnes partent de la même version : la seconde reçoit un conflit', async () => {
-    const { r2, env } = await envInitialise();
+    const { db, env } = await envInitialise();
     const premier = await modifier(env, A.outilId, { nom: 'Version de Prof' }, { version: 1 });
     assert.equal(premier.status, 200);
     const second = await modifier(env, A.outilId, { nom: 'Version de l\'autre éditeur', description: 'Autre' }, {
@@ -442,20 +579,20 @@ describe('éditions concurrentes', () => {
     assert.equal(second.donnees.code, 'conflit');
     assert.equal(second.donnees.fiche.version, 2);
     assert.equal(second.donnees.fiche.champs.nom, 'Version de Prof');
-    assert.equal(r2.lireJson(cle(A.outilId)).champs.nom, 'Version de Prof');
+    assert.equal(db.lireFiche(A.outilId).champs.nom, 'Version de Prof');
   });
 
   it('écriture concurrente entre la lecture et l\'écriture : conflit, pas d\'écrasement', async () => {
-    const { r2, env } = await envInitialise();
+    const { db, env } = await envInitialise();
     const f = ficheDe(await lire(env), A.outilId);
-    r2.avantPut = async () => {
-      r2.ecrireJson(cle(A.outilId), { ...r2.lireJson(cle(A.outilId)), version: 2, champs: { ...f.champs, nom: 'Écrit pendant ce temps' } });
+    db.avantEcriture = async () => {
+      db.ecrireFiche({ ...db.lireFiche(A.outilId), version: 2, champs: { ...f.champs, nom: 'Écrit pendant ce temps' } });
     };
     const r = await appel(env, 'PUT', `/edition/fiches/${A.outilId}`, {
       jeton: await acces.jeton(), corps: { version: 1, champs: { ...f.champs, nom: 'Mon nom' }, types: f.types }
     });
     assert.equal(r.status, 409);
-    assert.equal(r2.lireJson(cle(A.outilId)).champs.nom, 'Écrit pendant ce temps');
+    assert.equal(db.lireFiche(A.outilId).champs.nom, 'Écrit pendant ce temps');
   });
 });
 
@@ -489,7 +626,7 @@ describe('lecture publique et routes', () => {
 describe('soumissions dans le bucket privé DATA', () => {
   const chemin = '/edition/soumissions';
   const contexte = () => {
-    const fiches = new R2Memoire(), data = new R2Memoire();
+    const fiches = new D1Memoire(), data = new R2Memoire();
     return { fiches, data, env: envProtege(fiches, { DATA: data }) };
   };
 
@@ -526,12 +663,12 @@ describe('soumissions dans le bucket privé DATA', () => {
     assert.equal((await appel(env, 'POST', chemin, { jeton: await acces.jeton({ email: AUTRE_PERSONNE }), corps })).status, 403);
     assert.equal((await appel(env, 'POST', chemin, { jeton: await acces.jeton(), corps, origine: 'https://site-pirate.example' })).status, 403);
     assert.equal((await appel(env, 'GET', chemin, { jeton: await acces.jeton() })).status, 405);
-    assert.equal((await appel(envProtege(new R2Memoire(), { DATA: data, ACCESS_AUD: '' }), 'POST', chemin, { jeton: await acces.jeton(), corps })).status, 503);
+    assert.equal((await appel(envProtege(new D1Memoire(), { DATA: data, ACCESS_AUD: '' }), 'POST', chemin, { jeton: await acces.jeton(), corps })).status, 503);
     assert.equal(data.ecritures, 0);
   });
 
   it('pas de liaison DATA : 503, aucun « OK »', async () => {
-    const r = await appel(envProtege(new R2Memoire()), 'POST', chemin, { jeton: await acces.jeton(), corps: { message: 'x' } });
+    const r = await appel(envProtege(new D1Memoire()), 'POST', chemin, { jeton: await acces.jeton(), corps: { message: 'x' } });
     assert.equal(r.status, 503);
     assert.equal(r.donnees.code, 'stockage_absent');
   });

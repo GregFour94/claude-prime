@@ -1,7 +1,7 @@
 # Fiches modifiables de la boîte à outils (`outils.html`)
 
 Chaque outil de `outils.html` peut être modifié (« Modifier la fiche ») et commenté
-(« Ajouter un commentaire »). Les données sont gardées dans **Cloudflare R2** par un **Worker**,
+(« Ajouter un commentaire »). Les données sont gardées dans la base **Cloudflare D1** par un **Worker**,
 et les modifications sont réservées aux personnes autorisées grâce à **Cloudflare Access**,
 vérifié par le Worker lui-même.
 
@@ -18,6 +18,8 @@ désactivés et le Worker refuse toute modification (réponse 503).
 | `outils-schema.js` | Règles communes : types de champs, limites de longueur, validation des URL. |
 | `worker/src/index.js` | Le Worker : lecture, initialisation, modification, commentaires. |
 | `worker/src/acces.js` | Vérification du jeton Cloudflare Access et de l'autorisation. |
+| `worker/migrations/` | Migrations de la base D1, appliquées dans l'ordre et une seule fois chacune. |
+| `worker/schema.sql` | Schéma complet de la base, pour référence (un test vérifie qu'il correspond aux migrations). |
 | `wrangler.jsonc`, `.assetsignore` | Configuration du Worker (sans secret) et fichiers non publiés. |
 | `tests/` | Tests du Worker et de la page dans un navigateur. |
 | `.github/workflows/outils-worker.yml` | Tests à chaque push ; déploiement sur `main` si les secrets existent. |
@@ -29,10 +31,16 @@ désactivés et le Worker refuse toute modification (réponse 503).
 Chaque outil a un `outilId` (ex. `o-d9c99e37`) tiré au hasard une fois pour toutes : il ne dépend
 ni du nom, ni de l'URL, ni de la position dans la liste.
 
-Dans le bucket R2 :
+Dans la base D1 `claude-prime-db` (liaison `DB`) :
 
-- `fiches/<outilId>.json` : **une fiche par outil** ;
-- `commentaires/<outilId>/<horodatage>-<id>.json` : **un objet par commentaire**.
+- table `fiches` : **une ligne par outil** (`id` = `outilId`). Les champs de base ont leur colonne
+  (`titre` pour le nom, `url`, `description`, `categorie`, `type`) ; les champs personnalisés et leurs
+  types sont dans `champs_perso` et `types_perso` (JSON). `slug` est tiré du nom à la création et ne
+  change plus ; `auteur_email` est le dernier éditeur ;
+- table `commentaires` : **une ligne par commentaire**, reliée à sa fiche par une clé étrangère.
+
+L'ancien bucket R2 (liaison `FICHES`, `fiches/<outilId>.json` et `commentaires/<outilId>/…`) n'est plus
+modifié : il n'est lu que par l'initialisation, qui copie son contenu dans D1. Il reste comme sauvegarde.
 
 Dans le bucket privé `formation-s4-donnees-identifiant` (liaison `DATA`, juridiction UE), accessible
 seulement par le Worker :
@@ -40,13 +48,15 @@ seulement par le Worker :
 - `soumissions/<horodatage>-<id>.json` : **un objet par message** envoyé depuis le formulaire
   « Envoyer un message » de `outils.html` (`message`, `creeLe`, `auteur`).
 
+Le Worker renvoie chaque fiche sous cette forme (`GET /api/fiches`) :
+
 ```json
 {
   "outilId": "o-d9c99e37",
   "version": 2,
   "champs": { "nom": "Aider", "url": "https://…", "description": "…", "categorie": "code", "type": "CLI" },
   "types":  { "nom": "texte", "url": "url", "description": "texteLong", "categorie": "categorie", "type": "texte" },
-  "creeLe": "…", "modifieLe": "…", "modifiePar": "…"
+  "creeLe": "…", "modifieLe": "…"
 }
 ```
 
@@ -57,10 +67,10 @@ seulement par le Worker :
   `texteLong`, `url`, `date` (AAAA-MM-JJ), `booleen`, `nombre`, `liste`. Le formulaire les affiche
   tous ; le Worker refuse qu'un champ existant disparaisse ou change de type.
 - **Conflits** : chaque modification envoie la `version` de départ. Si la fiche a changé entre-temps,
-  le Worker répond 409 et la page affiche un conflit au lieu d'écraser. L'écriture R2 est aussi
-  conditionnelle (`onlyIf.etagMatches`) en cas de modifications simultanées.
-- **Commentaires** : rangés par `outilId`, donc conservés si le nom ou l'URL change. Les adresses
-  e-mail des éditeurs restent dans R2 et ne sont pas renvoyées publiquement.
+  le Worker répond 409 et la page affiche un conflit au lieu d'écraser. La mise à jour SQL est aussi
+  conditionnelle (`UPDATE … WHERE id = ? AND version = ?`) en cas de modifications simultanées.
+- **Commentaires** : reliés à l'`outilId`, donc conservés si le nom ou l'URL change. Les adresses
+  e-mail des éditeurs restent dans la base et ne sont jamais renvoyées publiquement.
 
 ## API du Worker
 
@@ -69,7 +79,7 @@ seulement par le Worker :
 | `GET /api/fiches` | public | Fiches, commentaires et nombre de fiches pas encore initialisées. |
 | `GET /edition/session` | Access | Indique si la personne connectée peut modifier. |
 | `GET /edition/connexion` | Access | Passe par la connexion Access puis revient sur la page. |
-| `POST /edition/initialisation` | Access | Crée **uniquement** les fiches absentes. |
+| `POST /edition/initialisation` | Access | Ajoute **uniquement** les fiches absentes de D1 (copiées depuis R2 si elles y sont). |
 | `PUT /edition/fiches/:outilId` | Access | Modifie une fiche (`version` obligatoire). |
 | `POST /edition/fiches/:outilId/commentaires` | Access | Ajoute un commentaire (1000 caractères au maximum). |
 | `POST /edition/soumissions` | Access | Enregistre un message (`{ "message": "…" }`, 1000 caractères au maximum) dans le bucket privé `DATA`. Répond `{ "ok": true }` seulement si l'écriture a réussi. |
@@ -77,7 +87,7 @@ seulement par le Worker :
 | `POST /edition/commentaires` | Access | Base D1 : ajoute `{ "ficheId": "…", "texte": "…" }` dans `commentaires` ; l'e-mail de l'auteur vient du jeton Access (201, 400, 404 si la fiche n'existe pas). |
 
 Les requêtes D1 passent toutes par `prepare()` et `bind()` : aucune valeur de la requête n'est
-recopiée dans le texte SQL (schéma : `worker/schema.sql`).
+recopiée dans le texte SQL.
 
 Pour chaque route `/edition/*`, le Worker vérifie :
 
@@ -91,19 +101,44 @@ Pour chaque route `/edition/*`, le Worker vérifie :
 
 Aucun mot de passe ni jeton n'est présent dans le JavaScript de la page.
 
-## Initialisation (une seule fois)
+## Base D1 : migrations
 
-Après la configuration d'Access, ouvre `https://<ton-worker>/outils.html`, clique sur
-« Se connecter » (passage par `/edition/connexion`), puis clique sur **« Initialiser les 71 fiches manquantes »**.
+Les tables sont créées et complétées par les fichiers de `worker/migrations/` (indiqués par
+`migrations_dir` dans `wrangler.jsonc`) :
 
-L'initialisation ne crée que les fiches absentes et ne remplace jamais une fiche existante.
-Le chargement de la page et les redéploiements ne l'exécutent jamais.
+- `0001_schema_initial.sql` : tables `fiches` et `commentaires` de départ ;
+- `0002_fiches_completes.sql` : lien, type, champs personnalisés, date de création, origine des
+  commentaires importés.
+
+Wrangler note chaque migration appliquée dans la table `d1_migrations` : une migration n'est jamais
+rejouée. Les deux workflows de déploiement lancent `wrangler d1 migrations apply claude-prime-db --remote`
+**avant** de déployer le code. Pour changer le schéma plus tard, ajoute un fichier `0003_….sql` (ne
+modifie jamais une migration déjà appliquée) et mets `worker/schema.sql` à jour.
+
+En local : `cd worker && npx wrangler d1 migrations apply claude-prime-db --local`.
+
+## Initialisation et copie depuis R2 (une seule fois)
+
+Après le déploiement, ouvre `https://<ton-worker>/outils.html`, clique sur « Se connecter »
+(passage par `/edition/connexion`), puis sur **« Initialiser les 71 fiches manquantes »**.
+
+Pour chaque outil absent de D1 :
+
+- si sa fiche existe dans l'ancien bucket R2, elle est **copiée** telle quelle (version, champs
+  personnalisés, dates, dernier éditeur), avec ses commentaires ;
+- sinon elle est créée depuis la liste d'origine (version 1).
+
+Une fiche déjà présente dans D1 n'est jamais modifiée ; le bucket R2 n'est que lu. Tout est écrit en
+un seul `batch` D1 : soit tout est enregistré, soit rien. Relancer l'initialisation ne copie rien deux
+fois. Une fiche R2 illisible ou invalide est recréée depuis la liste d'origine et signalée dans la
+réponse (`r2Invalides`). Le chargement de la page et les redéploiements ne lancent jamais l'initialisation.
 
 ## Réglages à faire soi-même
 
 ### Cloudflare
 
-1. **R2** : les buckets sont créés au premier déploiement s'ils n'existent pas (noms dans `wrangler.jsonc`).
+1. **R2 et D1** : les buckets R2 sont créés au premier déploiement s'ils n'existent pas (noms dans
+   `wrangler.jsonc`) ; la base D1 `claude-prime-db` existe déjà (son identifiant est dans `wrangler.jsonc`).
 2. **Premier déploiement** : workflow « Déployer le Worker de formation ». Adresse du Worker :
    `https://claude-prime-outils.<ton-sous-domaine>.workers.dev`.
 3. **Zero Trust** : tableau de bord Cloudflare > Zero Trust ; choisis un nom d'équipe et l'offre Free.
@@ -135,7 +170,8 @@ elles ne seraient pas couvertes par l'application Access.
 
 Dans *Settings > Secrets and variables > Actions*, ajoute :
 
-- `CLOUDFLARE_API_TOKEN` : jeton API Cloudflare créé avec le modèle « Edit Cloudflare Workers » ;
+- `CLOUDFLARE_API_TOKEN` : jeton API Cloudflare créé avec le modèle « Edit Cloudflare Workers »,
+  plus la permission **Account > D1 > Edit** (pour les migrations) ;
 - `CLOUDFLARE_ACCOUNT_ID` : l'identifiant de ton compte Cloudflare.
 
 Sans ces secrets, le workflow lance seulement les tests.
@@ -170,18 +206,18 @@ dans `<meta name="outils-api">` de `outils.html` et dans `ORIGINES_LECTURE`.
 ```bash
 npm ci
 npx playwright install chromium   # une seule fois
-npm test                          # Worker (55) + boîte à outils dans Chromium (12) + pages, accessibilité et pied de page (9)
+npm test                          # Worker et base D1, boîte à outils dans Chromium, pages, accessibilité, consentement
 node tests/helpers/serveur.mjs    # essai manuel : données en mémoire, éditeur fictif connecté
 ```
 
-Les tests utilisent un R2 en mémoire et un Access simulé (clés de test générées à chaque lancement) :
-aucun compte ni secret réel n'est nécessaire.
+Les tests utilisent une vraie base SQLite en mémoire construite avec les migrations (`node:sqlite`,
+comme D1), un R2 en mémoire pour l'ancien stockage et un Access simulé (clés de test générées à chaque
+lancement) : aucun compte ni secret réel n'est nécessaire.
 
 ## Limites connues
 
 - Le chargement lit toutes les fiches et tous les commentaires en une fois : c'est adapté à quelques
   centaines d'objets, pas à des milliers.
-- L'initialisation vérifie l'absence de chaque fiche avant de l'écrire. Deux initialisations lancées
-  exactement en même temps pendant qu'un éditeur modifie la même fiche pourraient, en théorie, se
-  croiser : lance-la une seule fois.
+- L'initialisation n'écrase jamais une fiche (`ON CONFLICT DO NOTHING`) ; lance-la tout de même une
+  seule fois, après le déploiement.
 - Pas de suppression ni de modification de commentaire, ni d'ajout de nouvel outil depuis la page.

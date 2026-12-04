@@ -28,7 +28,7 @@ export function listeEditeurs(env) {
 
 // Raison pour laquelle les modifications sont désactivées, ou null si la protection est configurée.
 export function protectionManquante(env) {
-  if (!env.FICHES) return 'le bucket R2 (liaison FICHES) n\'est pas relié au Worker';
+  if (!env.DB) return 'la base D1 (liaison DB) n\'est pas reliée au Worker';
   if (!domaineEquipe(env)) return 'ACCESS_TEAM_DOMAIN n\'est pas configuré';
   if (!String(env.ACCESS_AUD || '').trim()) return 'ACCESS_AUD n\'est pas configuré';
   return null;

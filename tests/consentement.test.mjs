@@ -4,7 +4,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { demarrerServeur, PAGES } from './helpers/serveur.mjs';
-import { R2Memoire } from './helpers/r2-memoire.mjs';
+import { D1Memoire } from './helpers/d1-memoire.mjs';
 import { VERSION_CONSENTEMENT } from './helpers/consentement.mjs';
 
 const PHOTO = 'pub-b9b2e197a08243b4b99b5aa60909464c.r2.dev';
@@ -14,7 +14,7 @@ describe('panneau « Paramétrer vos choix »', { timeout: 90000 }, () => {
   let navigateur, serveur;
   before(async () => {
     navigateur = await chromium.launch();
-    serveur = await demarrerServeur({ env: { FICHES: new R2Memoire() } });
+    serveur = await demarrerServeur({ env: { DB: new D1Memoire() } });
   });
   after(async () => {
     await navigateur?.close();

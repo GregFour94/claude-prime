@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { demarrerServeur, PAGES } from './helpers/serveur.mjs';
-import { R2Memoire } from './helpers/r2-memoire.mjs';
+import { D1Memoire } from './helpers/d1-memoire.mjs';
 import { choixDejaFait } from './helpers/consentement.mjs';
 
 const LIENS_ATTENDUS = [
@@ -97,7 +97,7 @@ describe('pages dans le navigateur', { timeout: 60000 }, () => {
   let navigateur, serveur;
   before(async () => {
     navigateur = await chromium.launch();
-    serveur = await demarrerServeur({ env: { FICHES: new R2Memoire() } });
+    serveur = await demarrerServeur({ env: { DB: new D1Memoire() } });
   });
   after(async () => {
     await navigateur?.close();

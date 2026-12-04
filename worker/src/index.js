@@ -1,39 +1,38 @@
-// Worker de la boîte à outils : fiches outils et commentaires stockés dans R2.
+// Worker de la boîte à outils : fiches outils et commentaires stockés dans la base D1.
 //
 // Lecture publique :
-//   GET  /api/fiches                              toutes les fiches + leurs commentaires
+//   GET  /api/fiches                              toutes les fiches + leurs commentaires (D1)
+//   GET  /api/d1/fiches?categorie=…&page=…        fiches par 20, plus récentes d'abord
 // Modifications (Cloudflare Access + vérification du jeton ici, voir acces.js) :
 //   GET  /edition/session                       qui est connecté, peut-il modifier ?
 //   GET  /edition/connexion                     passe par la connexion Access puis revient sur outils.html
-//   POST /edition/initialisation                crée les fiches manquantes (n'écrase jamais)
+//   POST /edition/initialisation                ajoute dans D1 les fiches manquantes : copiées depuis R2
+//                                               si elles y existent (avec leurs commentaires), sinon
+//                                               depuis la liste d'origine. N'écrase jamais rien.
 //   PUT  /edition/fiches/:outilId               modifie une fiche (version attendue obligatoire)
 //   POST /edition/fiches/:outilId/commentaires  ajoute un commentaire
+//   POST /edition/commentaires                  ajoute un commentaire ({ ficheId, texte })
 //   POST /edition/soumissions                   enregistre un message dans le bucket privé DATA
 //
-// Base D1 (liaison DB, schéma dans worker/schema.sql) :
-//   GET  /api/d1/fiches?categorie=…&page=…      fiches par 20, plus récentes d'abord (public)
-//   POST /edition/commentaires                  ajoute un commentaire (Access ; e-mail tiré du jeton)
+// Base D1 (liaison DB ; tables créées par worker/migrations/, résumé dans worker/schema.sql) :
+//   fiches        une ligne par outil ; champs personnalisés et leurs types en JSON
+//   commentaires  une ligne par commentaire, reliée à sa fiche (clé étrangère)
 // Toutes les valeurs venant de la requête passent par prepare() + bind(), jamais dans le texte SQL.
+// Les adresses e-mail des éditeurs sont notées en base et ne sont jamais renvoyées.
 //
-// Stockage R2 (liaison FICHES) :
-//   fiches/<outilId>.json                          une fiche JSON par outil
-//   commentaires/<outilId>/<horodatage>-<id>.json  un objet par commentaire
-// Les commentaires sont rangés par outilId : changer le nom ou l'URL d'un outil ne les touche pas.
+// Ancien stockage R2 (liaison FICHES, lu seulement par l'initialisation, jamais modifié) :
+//   fiches/<outilId>.json, commentaires/<outilId>/<horodatage>-<id>.json
 //
 // Stockage R2 privé (liaison DATA, juridiction UE) :
 //   soumissions/<horodatage>-<id>.json             un objet par message envoyé
 
 import { CATEGORIES, OUTILS_INITIAUX } from '../../outils-data.js';
-import { ID_OUTIL, validerFiche, validerCommentaire, ficheInitiale } from '../../outils-schema.js';
+import { ID_OUTIL, CHAMPS_DE_BASE, validerFiche, validerCommentaire, ficheInitiale } from '../../outils-schema.js';
 import { verifierAcces, protectionManquante } from './acces.js';
 
 const MAX_CORPS = 32 * 1024;
-const PREFIXE_FICHES = 'fiches/';
-const PREFIXE_COMMENTAIRES = 'commentaires/';
 const PREFIXE_SOUMISSIONS = 'soumissions/';
 const CATEGORIES_VALIDES = Object.keys(CATEGORIES);
-
-const cleFiche = id => `${PREFIXE_FICHES}${id}.json`;
 
 // Horodatage des commentaires strictement croissant (au sein d'une même instance du Worker),
 // pour que deux commentaires envoyés dans la même milliseconde gardent leur ordre.
@@ -57,44 +56,6 @@ function json(donnees, status = 200, entetes = {}) {
 
 const erreur = (status, code, message, extra = {}) => json({ code, message, ...extra }, status);
 
-// --- Lecture et écriture R2 ---
-
-async function lireFiche(env, id) {
-  const objet = await env.FICHES.get(cleFiche(id));
-  if (!objet) return null;
-  return { fiche: JSON.parse(await objet.text()), etag: objet.etag };
-}
-
-async function listerCles(env, prefixe) {
-  const cles = [];
-  let cursor;
-  do {
-    const page = await env.FICHES.list({ prefix: prefixe, cursor, limit: 1000 });
-    cles.push(...page.objects.map(o => o.key));
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
-  return cles;
-}
-
-async function lireObjets(env, cles) {
-  const resultats = [];
-  for (let i = 0; i < cles.length; i += 50) {
-    const lot = await Promise.all(cles.slice(i, i + 50).map(async cle => {
-      const objet = await env.FICHES.get(cle);
-      return objet ? JSON.parse(await objet.text()) : null;
-    }));
-    resultats.push(...lot.filter(Boolean));
-  }
-  return resultats;
-}
-
-// Ce qui est renvoyé publiquement : les adresses e-mail des éditeurs restent dans R2.
-const fichePublique = f => ({
-  outilId: f.outilId, version: f.version, champs: f.champs, types: f.types,
-  creeLe: f.creeLe, modifieLe: f.modifieLe
-});
-const commentairePublic = c => ({ commentaireId: c.commentaireId, outilId: c.outilId, texte: c.texte, creeLe: c.creeLe });
-
 async function lireCorpsJson(request) {
   if (!(request.headers.get('content-type') || '').toLowerCase().startsWith('application/json')) {
     return { erreur: erreur(415, 'type_contenu', 'Corps JSON attendu.') };
@@ -110,8 +71,6 @@ async function lireCorpsJson(request) {
   }
 }
 
-// --- Routes ---
-
 // En-têtes CORS des lectures publiques : seulement pour les origines déclarées dans ORIGINES_LECTURE.
 function corsLecture(request, env) {
   const origine = request.headers.get('Origin');
@@ -121,45 +80,169 @@ function corsLecture(request, env) {
     : { vary: 'Origin' };
 }
 
+// --- Base D1 : fiches et commentaires ---
+
+const CHAMPS_BASE = Object.keys(CHAMPS_DE_BASE);
+const TYPES_BASE = Object.fromEntries(Object.entries(CHAMPS_DE_BASE).map(([cle, def]) => [cle, def.type]));
+const COLONNES_FICHE = 'id, titre, description, categorie, url, type, champs_perso, types_perso, version, created_at, updated_at';
+const baseAbsente = () => erreur(503, 'base_absente', 'La base D1 (liaison DB) n\'est pas reliée au Worker.');
+
+// Ligne de la table fiches → fiche au format de l'API (sans l'e-mail de l'auteur).
+function ficheDepuisLigne(l) {
+  return {
+    outilId: l.id,
+    version: l.version,
+    champs: { nom: l.titre, url: l.url, description: l.description, categorie: l.categorie, type: l.type, ...JSON.parse(l.champs_perso) },
+    types: { ...TYPES_BASE, ...JSON.parse(l.types_perso) },
+    creeLe: l.created_at || l.updated_at,
+    modifieLe: l.updated_at
+  };
+}
+
+// Fiche au format de l'API → valeurs des colonnes (champs de base dans leurs colonnes, le reste en JSON).
+function colonnesDepuisFiche({ champs, types }) {
+  const perso = {}, typesPerso = {};
+  for (const cle of Object.keys(champs)) {
+    if (CHAMPS_BASE.includes(cle)) continue;
+    perso[cle] = champs[cle];
+    typesPerso[cle] = types[cle];
+  }
+  return {
+    titre: champs.nom, description: champs.description, categorie: champs.categorie,
+    url: champs.url, type: champs.type,
+    champs_perso: JSON.stringify(perso), types_perso: JSON.stringify(typesPerso)
+  };
+}
+
+const commentaireDepuisLigne = l => ({ commentaireId: String(l.id), outilId: l.fiche_id, texte: l.texte, creeLe: l.created_at });
+
+// Identifiant lisible tiré du nom (« Claude Code » → « claude-code »), fixé à la création.
+function slugDe(nom) {
+  return String(nom).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'outil';
+}
+
 async function routeLecture(request, env) {
   const cors = corsLecture(request, env);
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: { ...cors, 'access-control-allow-methods': 'GET', 'access-control-max-age': '86400' } });
   }
   if (request.method !== 'GET') return erreur(405, 'methode', 'Méthode non autorisée.');
-  if (!env.FICHES) return erreur(503, 'stockage_absent', 'Stockage R2 non relié au Worker.');
+  if (!env.DB) return baseAbsente();
 
-  const [fiches, commentaires] = await Promise.all([
-    listerCles(env, PREFIXE_FICHES).then(cles => lireObjets(env, cles)),
-    listerCles(env, PREFIXE_COMMENTAIRES).then(cles => lireObjets(env, cles))
+  // Les deux lectures dans un même batch : une vue cohérente de la base.
+  const [fiches, commentaires] = await env.DB.batch([
+    env.DB.prepare(`SELECT ${COLONNES_FICHE} FROM fiches ORDER BY id`),
+    env.DB.prepare('SELECT id, fiche_id, texte, created_at FROM commentaires ORDER BY created_at, id')
   ]);
-  const presentes = new Set(fiches.map(f => f.outilId));
+  const presentes = new Set(fiches.results.map(l => l.id));
   const parOutil = {};
-  const ordre = (a, b) => String(a.creeLe).localeCompare(String(b.creeLe)) || String(a.commentaireId).localeCompare(String(b.commentaireId));
-  for (const c of commentaires.sort(ordre)) {
-    (parOutil[c.outilId] ||= []).push(commentairePublic(c));
-  }
+  for (const l of commentaires.results) (parOutil[l.fiche_id] ||= []).push(commentaireDepuisLigne(l));
   return json({
-    fiches: fiches.map(fichePublique),
+    fiches: fiches.results.map(ficheDepuisLigne),
     commentaires: parOutil,
     manquantes: OUTILS_INITIAUX.filter(o => !presentes.has(o.outilId)).length
   }, 200, cors);
 }
 
-async function initialiser(env) {
-  let creees = 0, dejaPresentes = 0;
-  const maintenant = new Date().toISOString();
-  for (let i = 0; i < OUTILS_INITIAUX.length; i += 10) {
-    await Promise.all(OUTILS_INITIAUX.slice(i, i + 10).map(async outil => {
-      // Ne jamais écraser : une fiche déjà présente (modifiée ou non) est laissée telle quelle.
-      if (await env.FICHES.head(cleFiche(outil.outilId))) { dejaPresentes++; return; }
-      await env.FICHES.put(cleFiche(outil.outilId), JSON.stringify(ficheInitiale(outil, maintenant)), {
-        httpMetadata: { contentType: 'application/json' }
-      });
-      creees++;
+// --- Lecture de l'ancien stockage R2 (pour l'initialisation) ---
+
+async function listerCles(env, prefixe) {
+  const cles = [];
+  let cursor;
+  do {
+    const page = await env.FICHES.list({ prefix: prefixe, cursor, limit: 1000 });
+    cles.push(...page.objects.map(o => o.key));
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return cles;
+}
+
+async function lireJsonR2(env, cle) {
+  const objet = await env.FICHES.get(cle);
+  if (!objet) return null;
+  try { return JSON.parse(await objet.text()); } catch (e) { return undefined; }
+}
+
+const estTexte = v => typeof v === 'string' && v.length > 0;
+
+// Fiche R2 d'un outil, si elle existe et reste valide ; sinon null (absente) ou undefined (invalide).
+async function ficheR2(env, outilId) {
+  const f = await lireJsonR2(env, `fiches/${outilId}.json`);
+  if (f === null) return null;
+  const valide = f && f.outilId === outilId && Number.isInteger(f.version) && f.version >= 1 &&
+    validerFiche({ champs: f.champs, types: f.types }, { categories: CATEGORIES_VALIDES }).length === 0;
+  return valide ? f : undefined;
+}
+
+async function commentairesR2(env, outilId) {
+  const cles = await listerCles(env, `commentaires/${outilId}/`);
+  const lus = await Promise.all(cles.map(cle => lireJsonR2(env, cle)));
+  return lus.filter(c => c && c.outilId === outilId && estTexte(c.commentaireId) && !validerCommentaire(c.texte))
+    .map(c => ({
+      ficheId: outilId, texte: c.texte, sourceId: `r2:${c.commentaireId}`,
+      auteur: typeof c.auteur === 'string' ? c.auteur : null,
+      creeLe: estTexte(c.creeLe) ? c.creeLe : new Date().toISOString()
     }));
+}
+
+// POST /edition/initialisation : ajoute dans D1 chaque fiche de la liste d'origine qui n'y est pas.
+// - si la fiche existe dans l'ancien bucket R2, elle est copiée telle quelle (version, champs
+//   personnalisés, dates, dernier éditeur) avec ses commentaires ;
+// - sinon elle est créée depuis la liste d'origine (version 1).
+// Une fiche déjà présente dans D1 n'est jamais modifiée. Le bucket R2 n'est que lu.
+// Fiches et commentaires sont écrits dans un seul batch : tout est enregistré, ou rien.
+async function initialiser(env) {
+  const { results: existantes } = await env.DB.prepare('SELECT id, slug FROM fiches').all();
+  const presentes = new Set(existantes.map(l => l.id));
+  const slugs = new Set(existantes.map(l => l.slug));
+  const manquants = OUTILS_INITIAUX.filter(o => !presentes.has(o.outilId));
+  const maintenant = new Date().toISOString();
+
+  const lignes = [], commentaires = [], r2Invalides = [];
+  let creees = 0, importees = 0;
+  for (let i = 0; i < manquants.length; i += 10) {
+    const lot = await Promise.all(manquants.slice(i, i + 10).map(async o => {
+      const depuisR2 = env.FICHES ? await ficheR2(env, o.outilId) : null;
+      return { o, depuisR2, comms: depuisR2 ? await commentairesR2(env, o.outilId) : [] };
+    }));
+    for (const { o, depuisR2, comms } of lot) {
+      if (depuisR2 === undefined) r2Invalides.push(o.outilId);
+      const fiche = depuisR2 || ficheInitiale(o, maintenant);
+      if (depuisR2) importees++; else creees++;
+      let slug = slugDe(o.nom);
+      if (slugs.has(slug)) slug = `${slug}-${o.outilId}`;
+      slugs.add(slug);
+      lignes.push({
+        id: o.outilId, slug, ...colonnesDepuisFiche(fiche),
+        version: fiche.version,
+        auteur_email: depuisR2 && typeof depuisR2.modifiePar === 'string' ? depuisR2.modifiePar : null,
+        created_at: estTexte(fiche.creeLe) ? fiche.creeLe : maintenant,
+        updated_at: estTexte(fiche.modifieLe) ? fiche.modifieLe : maintenant
+      });
+      commentaires.push(...comms);
+    }
   }
-  return json({ creees, dejaPresentes });
+
+  if (lignes.length) {
+    const colonne = nom => `json_extract(value, '$.${nom}')`;
+    const requetes = [env.DB.prepare(
+      `INSERT INTO fiches (id, slug, titre, description, categorie, url, type, champs_perso, types_perso, version, auteur_email, created_at, updated_at)
+       SELECT ${['id', 'slug', 'titre', 'description', 'categorie', 'url', 'type', 'champs_perso', 'types_perso', 'version', 'auteur_email', 'created_at', 'updated_at'].map(colonne).join(', ')}
+       FROM json_each(?1) WHERE true
+       ON CONFLICT(id) DO NOTHING`
+    ).bind(JSON.stringify(lignes))];
+    if (commentaires.length) {
+      // INSERT OR IGNORE : un commentaire déjà importé (même source_id) n'est pas recopié.
+      requetes.push(env.DB.prepare(
+        `INSERT OR IGNORE INTO commentaires (fiche_id, auteur_email, texte, created_at, source_id)
+         SELECT ${['ficheId', 'auteur', 'texte', 'creeLe', 'sourceId'].map(colonne).join(', ')}
+         FROM json_each(?1)`
+      ).bind(JSON.stringify(commentaires)));
+    }
+    await env.DB.batch(requetes);
+  }
+  return json({ creees, importees, dejaPresentes: presentes.size, commentairesImportes: commentaires.length, r2Invalides });
 }
 
 async function modifierFiche(request, env, id, email) {
@@ -167,35 +250,45 @@ async function modifierFiche(request, env, id, email) {
   if (e) return e;
   if (!Number.isInteger(corps.version)) return erreur(400, 'invalide', 'Version de la fiche attendue.', { erreurs: [{ champ: null, message: 'version manquante' }] });
 
-  const actuelle = await lireFiche(env, id);
-  if (!actuelle) return erreur(404, 'fiche_absente', 'Cette fiche n\'existe pas encore dans R2 (initialisation à faire).');
-  if (corps.version !== actuelle.fiche.version) {
-    return erreur(409, 'conflit', 'La fiche a été modifiée entre-temps.', { fiche: fichePublique(actuelle.fiche) });
+  const lireLigne = () => env.DB.prepare(`SELECT ${COLONNES_FICHE} FROM fiches WHERE id = ?1`).bind(id).first();
+  const ligne = await lireLigne();
+  if (!ligne) return erreur(404, 'fiche_absente', 'Cette fiche n\'existe pas encore dans la base (initialisation à faire).');
+  const actuelle = ficheDepuisLigne(ligne);
+  if (corps.version !== actuelle.version) {
+    return erreur(409, 'conflit', 'La fiche a été modifiée entre-temps.', { fiche: actuelle });
   }
   const erreurs = validerFiche({ champs: corps.champs, types: corps.types }, {
     categories: CATEGORIES_VALIDES,
-    anciensTypes: actuelle.fiche.types
+    anciensTypes: actuelle.types
   });
   if (erreurs.length) return erreur(400, 'invalide', 'Fiche invalide.', { erreurs });
 
-  const nouvelle = {
-    ...actuelle.fiche,
-    champs: corps.champs,
-    types: corps.types,
-    version: actuelle.fiche.version + 1,
-    modifieLe: new Date().toISOString(),
-    modifiePar: email
-  };
-  // Écriture conditionnelle : échoue si l'objet a changé depuis la lecture ci-dessus.
-  const ecrit = await env.FICHES.put(cleFiche(id), JSON.stringify(nouvelle), {
-    onlyIf: { etagMatches: actuelle.etag },
-    httpMetadata: { contentType: 'application/json' }
-  });
-  if (!ecrit) {
-    const recente = await lireFiche(env, id);
-    return erreur(409, 'conflit', 'La fiche a été modifiée entre-temps.', { fiche: recente ? fichePublique(recente.fiche) : null });
+  // Écriture conditionnelle : la clause « version = ?11 » fait échouer la mise à jour si la fiche
+  // a changé depuis la lecture ci-dessus (pas d'écrasement en cas de modifications simultanées).
+  const c = colonnesDepuisFiche({ champs: corps.champs, types: corps.types });
+  const nouvelle = await env.DB.prepare(
+    `UPDATE fiches SET titre = ?1, description = ?2, categorie = ?3, url = ?4, type = ?5,
+       champs_perso = ?6, types_perso = ?7, auteur_email = ?8, updated_at = ?9, version = version + 1
+     WHERE id = ?10 AND version = ?11
+     RETURNING ${COLONNES_FICHE}`
+  ).bind(c.titre, c.description, c.categorie, c.url, c.type, c.champs_perso, c.types_perso, email, new Date().toISOString(), id, actuelle.version).first();
+  if (!nouvelle) {
+    const recente = await lireLigne();
+    return erreur(409, 'conflit', 'La fiche a été modifiée entre-temps.', { fiche: recente ? ficheDepuisLigne(recente) : null });
   }
-  return json({ fiche: fichePublique(nouvelle) });
+  return json({ fiche: ficheDepuisLigne(nouvelle) });
+}
+
+// Insère un commentaire ; renvoie la ligne créée, ou null si la fiche n'existe pas (clé étrangère).
+async function insererCommentaire(env, ficheId, email, texte) {
+  try {
+    return await env.DB.prepare(
+      'INSERT INTO commentaires (fiche_id, auteur_email, texte, created_at) VALUES (?1, ?2, ?3, ?4) RETURNING id, fiche_id, texte, created_at'
+    ).bind(ficheId, email, texte, new Date(horodatage()).toISOString()).first();
+  } catch (err) {
+    if (/FOREIGN KEY constraint failed/i.test(String(err && err.message))) return null;
+    throw err;
+  }
 }
 
 async function ajouterCommentaire(request, env, id, email) {
@@ -203,14 +296,9 @@ async function ajouterCommentaire(request, env, id, email) {
   if (e) return e;
   const message = validerCommentaire(corps.texte);
   if (message) return erreur(400, 'invalide', 'Commentaire invalide.', { erreurs: [{ champ: 'texte', message }] });
-  if (!(await env.FICHES.head(cleFiche(id)))) return erreur(404, 'fiche_absente', 'Cette fiche n\'existe pas encore dans R2.');
-
-  const instant = horodatage();
-  const commentaire = { commentaireId: crypto.randomUUID(), outilId: id, texte: corps.texte, creeLe: new Date(instant).toISOString(), auteur: email };
-  await env.FICHES.put(`${PREFIXE_COMMENTAIRES}${id}/${String(instant).padStart(15, '0')}-${commentaire.commentaireId}.json`, JSON.stringify(commentaire), {
-    httpMetadata: { contentType: 'application/json' }
-  });
-  return json({ commentaire: commentairePublic(commentaire) }, 201);
+  const ligne = await insererCommentaire(env, id, email, corps.texte);
+  if (!ligne) return erreur(404, 'fiche_absente', 'Cette fiche n\'existe pas encore dans la base.');
+  return json({ commentaire: commentaireDepuisLigne(ligne) }, 201);
 }
 
 // Un message libre, mêmes règles qu'un commentaire (texte non vide, 1000 caractères au maximum).
@@ -232,7 +320,7 @@ async function enregistrerSoumission(request, env, email) {
   return json({ ok: true, soumissionId: soumission.soumissionId, creeLe: soumission.creeLe }, 201);
 }
 
-// --- Base D1 ---
+// --- Lecture paginée ---
 
 const PAR_PAGE = 20;
 const PAGE_MAX = 10000;
@@ -244,7 +332,7 @@ async function routeLectureD1(request, env) {
     return new Response(null, { status: 204, headers: { ...cors, 'access-control-allow-methods': 'GET', 'access-control-max-age': '86400' } });
   }
   if (request.method !== 'GET') return erreur(405, 'methode', 'Méthode non autorisée.');
-  if (!env.DB) return erreur(503, 'base_absente', 'La base D1 (liaison DB) n\'est pas reliée au Worker.');
+  if (!env.DB) return baseAbsente();
 
   const params = new URL(request.url).searchParams;
   const categorie = params.get('categorie');
@@ -267,7 +355,7 @@ async function routeLectureD1(request, env) {
 
 // POST /edition/commentaires : { ficheId, texte } ; l'e-mail vient du jeton Access déjà vérifié.
 async function ajouterCommentaireD1(request, env, email) {
-  if (!env.DB) return erreur(503, 'base_absente', 'La base D1 (liaison DB) n\'est pas reliée au Worker.');
+  if (!env.DB) return baseAbsente();
   const { corps, erreur: e } = await lireCorpsJson(request);
   if (e) return e;
   const erreurs = [];
@@ -276,18 +364,10 @@ async function ajouterCommentaireD1(request, env, email) {
   if (message) erreurs.push({ champ: 'texte', message });
   if (erreurs.length) return erreur(400, 'invalide', 'Commentaire invalide.', { erreurs });
 
-  try {
-    const commentaire = await env.DB.prepare(
-      'INSERT INTO commentaires (fiche_id, auteur_email, texte) VALUES (?1, ?2, ?3) RETURNING id, fiche_id, texte, created_at'
-    ).bind(corps.ficheId, email, corps.texte).first();
-    return json({ commentaire: { id: commentaire.id, ficheId: commentaire.fiche_id, texte: commentaire.texte, creeLe: commentaire.created_at } }, 201);
-  } catch (err) {
-    // La clé étrangère refuse un commentaire vers une fiche inexistante.
-    if (/FOREIGN KEY constraint failed/i.test(String(err && err.message))) {
-      return erreur(404, 'fiche_absente', 'Cette fiche n\'existe pas dans la base D1.');
-    }
-    throw err;
-  }
+  // La clé étrangère refuse un commentaire vers une fiche inexistante.
+  const ligne = await insererCommentaire(env, corps.ficheId, email, corps.texte);
+  if (!ligne) return erreur(404, 'fiche_absente', 'Cette fiche n\'existe pas dans la base D1.');
+  return json({ commentaire: { id: ligne.id, ficheId: ligne.fiche_id, texte: ligne.texte, creeLe: ligne.created_at } }, 201);
 }
 
 async function routeAdmin(request, env, chemin) {

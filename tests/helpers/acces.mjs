@@ -46,9 +46,10 @@ export async function preparerAcces() {
   return { jeton, bonne, pirate, appelsCles: () => appelsCles, restaurer: () => { globalThis.fetch = fetchOriginal; } };
 }
 
-export function envProtege(r2, extra = {}) {
+// db : la base D1 (liaison DB). L'ancien bucket R2 (FICHES) se passe dans extra si besoin.
+export function envProtege(db, extra = {}) {
   return {
-    FICHES: r2,
+    DB: db,
     ACCESS_TEAM_DOMAIN: DOMAINE_TEST,
     ACCESS_AUD: AUD_TEST,
     EDITEURS: `${EDITEUR}, autre-editeur@ecole.example`,

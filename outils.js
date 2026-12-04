@@ -1,5 +1,5 @@
 // Boîte à outils : liste, filtres, fiches modifiables et commentaires.
-// Les données enregistrées viennent du Worker (R2). S'il ne répond pas, la liste d'origine
+// Les données enregistrées viennent du Worker (base D1). S'il ne répond pas, la liste d'origine
 // (outils-data.js) s'affiche en lecture seule.
 // Sécurité : tout texte venant des fiches ou des commentaires est inséré avec textContent,
 // jamais comme du HTML ; les liens ne sont créés que pour des adresses http/https valides.
@@ -15,7 +15,7 @@ const grid = $('grid'), chips = $('chips'), count = $('count'), search = $('sear
 
 const etat = {
   fiches: new Map(OUTILS_INITIAUX.map(o => [o.outilId, ficheInitiale(o, '')])),
-  enregistrees: new Set(),     // outilId des fiches présentes dans R2
+  enregistrees: new Set(),     // outilId des fiches présentes dans la base
   commentaires: {},            // outilId -> [{ commentaireId, texte, creeLe }]
   serveur: 'chargement',       // 'chargement' | 'ok' | 'indisponible'
   manquantes: 0,
@@ -71,7 +71,7 @@ function peutModifier(f) {
 
 function raisonBlocage(f) {
   if (!etat.session.autorise) return etat.session.raison;
-  if (!etat.enregistrees.has(f.outilId)) return 'Fiche pas encore initialisée dans R2.';
+  if (!etat.enregistrees.has(f.outilId)) return 'Fiche pas encore initialisée dans la base.';
   return '';
 }
 
@@ -185,7 +185,7 @@ function renderStatut() {
 
     if (s.autorise && etat.manquantes) {
       const b = el('button', { className: 'btn primaire', type: 'button', id: 'initialiser', textContent: `Initialiser les ${pluriel(etat.manquantes, 'fiche')} manquante${etat.manquantes > 1 ? 's' : ''}` });
-      b.title = 'Crée dans R2 les fiches absentes à partir de la liste d\'origine. Ne remplace jamais une fiche existante.';
+      b.title = 'Ajoute dans la base les fiches absentes (copiées depuis l\'ancien stockage R2 si elles y sont, sinon depuis la liste d\'origine). Ne remplace jamais une fiche existante.';
       b.addEventListener('click', initialiser);
       lignes.push(b);
     }
@@ -256,11 +256,23 @@ function messageRefus(status, donnees) {
   return donnees.message || `Erreur du serveur (${status}).`;
 }
 
+function texteInitialisation(d) {
+  const s = n => (n > 1 ? 's' : '');
+  const n = v => Number(v) || 0;
+  const parties = [`${pluriel(n(d.creees), 'fiche')} créée${s(n(d.creees))}`];
+  if (n(d.importees)) parties.push(`${n(d.importees)} copiée${s(n(d.importees))} depuis R2`);
+  if (n(d.commentairesImportes)) parties.push(`${pluriel(n(d.commentairesImportes), 'commentaire')} copié${s(n(d.commentairesImportes))}`);
+  parties.push(`${n(d.dejaPresentes)} déjà présente${s(n(d.dejaPresentes))} (non modifiée${s(n(d.dejaPresentes))})`);
+  const invalides = Array.isArray(d.r2Invalides) ? d.r2Invalides.length : 0;
+  const alerte = invalides ? ` ${invalides} fiche${s(invalides)} R2 illisible${s(invalides)}, recréée${s(invalides)} depuis la liste d'origine.` : '';
+  return `Initialisation : ${parties.join(', ')}.${alerte}`;
+}
+
 async function initialiser() {
-  if (!confirm('Créer dans R2 les fiches manquantes à partir de la liste d\'origine ? Les fiches existantes ne seront pas touchées.')) return;
+  if (!confirm('Ajouter dans la base les fiches manquantes (copiées depuis l\'ancien stockage R2 si elles y sont, sinon depuis la liste d\'origine) ? Les fiches existantes ne seront pas touchées.')) return;
   const { status, donnees } = await appelApi('POST', '/edition/initialisation', {});
   etat.message = status === 200
-    ? { ok: true, texte: `Initialisation : ${pluriel(donnees.creees, 'fiche')} créée${donnees.creees > 1 ? 's' : ''}, ${donnees.dejaPresentes} déjà présente${donnees.dejaPresentes > 1 ? 's' : ''} (non modifiée${donnees.dejaPresentes > 1 ? 's' : ''}).` }
+    ? { ok: true, texte: texteInitialisation(donnees) }
     : { ok: false, texte: messageRefus(status, donnees) };
   await chargerFiches();
   render();
