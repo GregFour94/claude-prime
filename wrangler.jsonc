@@ -10,9 +10,9 @@
   "keep_vars": true,
   "vars": {
     // Domaine d'équipe Zero Trust complet, ex. « mon-equipe.cloudflareaccess.com » (sans https://).
-    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_TEAM_DOMAIN": "gregfour.cloudflareaccess.com",
     // Application Audience (AUD) Tag de l'application Access qui protège /edition.
-    "ACCESS_AUD": ""
+    "ACCESS_AUD": "06642ab01d43ac5d2cceada44f6d2edde909997ebd07a14a90b05d31dccdebde"
   },
   // Pas d'adresse de version publique : elle ne serait pas couverte par l'application Access.
   "preview_urls": false,
